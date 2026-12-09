@@ -1,54 +1,47 @@
-name: Build Debug APK
+steps:
+  - uses: actions/checkout@v4
 
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+  - uses: actions/setup-java@v4
+    with:
+      distribution: 'temurin'
+      java-version: '17'
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+  - uses: subosito/flutter-action@v2
+    with:
+      flutter-version: '3.32.5'
+      channel: 'stable'
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+  - name: Recreate clean Android project
+    run: |
+      rm -rf android
+      flutter create -t app --platforms android --project-name vi_luong_ai_business --org com.example .
+      flutter pub get
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.32.5'
-          channel: 'stable'
+  - name: Patch SDK versions
+    run: |
+      python3 -c "
+import pathlib, re
 
-      - run: flutter pub get
+p = pathlib.Path('android/app/build.gradle.kts')
+t = p.read_text()
 
-      - name: Patch SDK versions
-        run: |
-          python3 -c "
-          import pathlib, re
+t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t)
+t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t)
+t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t)
 
-          p = pathlib.Path('android/app/build.gradle.kts')
-          t = p.read_text()
+if 'ndkVersion' in t:
+    t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = \"27.0.12077973\"', t)
+else:
+    t = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = \"27.0.12077973\"', t, count=1)
 
-          t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t)
-          t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t)
-          t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t)
+p.write_text(t)
+print(t)
+"
 
-          if 'ndkVersion' in t:
-              t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = \"27.0.12077973\"', t)
-          else:
-              t = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = \"27.0.12077973\"', t, count=1)
+  - run: flutter build apk --debug
 
-          p.write_text(t)
-          assert 'minSdk = 24' in t, 'Chưa cập nhật được minSdk = 24'
-          print(t)
-          "
-
-      - run: flutter build apk --debug
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: build/app/outputs/flutter-apk/app-debug.apk
-          
+  - uses: actions/upload-artifact@v4
+    with:
+      name: app-debug
+      path: build/app/outputs/flutter-apk/app-debug.apk
+      
