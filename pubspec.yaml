@@ -1,0 +1,39 @@
+name: troly_liquid_3d
+description: "Trợ lý ảo Liquid Glass 3D dùng chung giao diện index.html thống nhất giữa Preview và APK Android, chạy nền 24/7 với đọc thông báo, bản đồ OSM, TTS offline và kho 7 API Key."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  sqflite: ^2.4.1
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  shared_preferences: ^2.3.5
+  http: ^1.2.2
+  dio: ^5.7.0
+  connectivity_plus: ^6.1.1
+  geolocator: ^13.0.2
+  geocoding: ^3.0.0
+  webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.3.2
+  flutter_tts: ^4.2.0
+  permission_handler: ^11.3.1
+  url_launcher: ^6.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/web/
+    - assets/web/assets/
+    - assets/data/vietnamese_wiki_mini.json
+    - assets/data/saigon_fishing_poi.json

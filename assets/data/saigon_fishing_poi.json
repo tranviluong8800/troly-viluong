@@ -1,0 +1,17 @@
+[
+  {"name": "Hồ Câu Cá Giải Trí Bình Tân", "category": "cau_ca", "district": "Bình Tân", "address": "Đường Số 7, KCN Vĩnh Lộc, Bình Tân, TP.HCM", "lat": 10.8085, "lng": 106.5902, "note": "Hồ câu cá tra, rô phi, mở cửa 6h-22h, có chòi mát và đồ ăn"},
+  {"name": "Hồ Câu Cá Xuân Hương", "category": "cau_ca", "district": "Bình Tân", "address": "Hẻm 543 Hương Lộ 2, Bình Trị Đông, Bình Tân, TP.HCM", "lat": 10.7692, "lng": 106.5978, "note": "Câu đài & câu lăng xê, nhiều cá chép và cá trôi"},
+  {"name": "Khu Câu Cá Sinh Thái Bình Chánh", "category": "cau_ca", "district": "Bình Chánh", "address": "Trần Văn Giàu, Phạm Văn Hai, Bình Chánh, TP.HCM", "lat": 10.7798, "lng": 106.5415, "note": "Không gian rộng thoáng, câu cá giải trí cuối tuần"},
+  {"name": "Hồ Câu Cá Cần Thủ Quận 7", "category": "cau_ca", "district": "Quận 7", "address": "Nguyễn Văn Linh, Tân Thuận Tây, Quận 7, TP.HCM", "lat": 10.7376, "lng": 106.7219, "note": "Câu cá lóc, cá chim, phục vụ cần thuê tại chỗ"},
+  {"name": "Hồ Câu Cá Thanh Đa", "category": "cau_ca", "district": "Bình Thạnh", "address": "Bình Quới, Phường 28, Bình Thạnh, TP.HCM", "lat": 10.8224, "lng": 106.7285, "note": "View sông Sài Gòn, câu cá tra giải trí & ẩm thực"},
+  {"name": "Khu Câu Cá Đồng Diều Quận 8", "category": "cau_ca", "district": "Quận 8", "address": "Cao Lỗ, Phường 4, Quận 8, TP.HCM", "lat": 10.7361, "lng": 106.6789, "note": "Gần trung tâm, nước sạch, cá ăn mồi nhạy"},
+  {"name": "Hồ Câu Cá Tôm Hoàng Gia Thủ Đức", "category": "cau_ca", "district": "Thủ Đức", "address": "Tam Bình, TP. Thủ Đức, TP.HCM", "lat": 10.8652, "lng": 106.7341, "note": "Chuyên câu tôm càng xanh và cá giải trí"},
+  {"name": "Khu Câu Cá Sinh Thái Nhà Bè", "category": "cau_ca", "district": "Nhà Bè", "address": "Lê Văn Lương, Phước Kiển, Nhà Bè, TP.HCM", "lat": 10.6924, "lng": 106.7014, "note": "Hồ nước lợ tự nhiên, câu cá chẽm và cá dứa"},
+  {"name": "Điểm Câu Tự Nhiên Kênh Tham Lương", "category": "cau_ca", "district": "Tân Phú", "address": "Bờ Tây Kênh Tham Lương, Tây Thạnh, Tân Phú", "lat": 10.8174, "lng": 106.6223, "note": "Điểm câu miễn phí ven kênh thoáng mát"},
+  {"name": "Hồ Câu Cá Bến Xưa Quận 12", "category": "cau_ca", "district": "Quận 12", "address": "Hà Huy Giáp, Thạnh Lộc, Quận 12, TP.HCM", "lat": 10.8588, "lng": 106.6875, "note": "Sân vườn yên tĩnh, thích hợp đi cùng gia đình"},
+  {"name": "Tiệm Điện Thoại & Phụ Kiện Minh Phát", "category": "cua_hang", "district": "Bình Tân", "address": "Tên Lửa, Bình Trị Đông B, Bình Tân, TP.HCM", "lat": 10.7478, "lng": 106.6122, "note": "Chuyên điện thoại, sạc nhanh, ép kính lấy liền"},
+  {"name": "Cửa Hàng Đồ Câu Cần Thủ Sài Gòn", "category": "cua_hang", "district": "Bình Tân", "address": "Tỉnh Lộ 10, Tân Tạo, Bình Tân, TP.HCM", "lat": 10.7529, "lng": 106.5884, "note": "Bán cần câu, máy câu, cước, mồi câu các loại"},
+  {"name": "Siêu Thị Bách Hóa Xanh Bình Tân", "category": "cua_hang", "district": "Bình Tân", "address": "Lê Văn Quới, Bình Hưng Hòa A, Bình Tân", "lat": 10.7791, "lng": 106.6054, "note": "Bán sữa tắm Lifebuoy, nhu yếu phẩm, mở cửa 6h30-21h30"},
+  {"name": "AEON Mall Bình Tân", "category": "dich_vu", "district": "Bình Tân", "address": "Số 1 Đường 17A, Bình Trị Đông B, Bình Tân", "lat": 10.7429, "lng": 106.6121, "note": "Trung tâm thương mại lớn, siêu thị, rạp phim, ăn uống"},
+  {"name": "Chợ Đầu Mối Bình Điền", "category": "dich_vu", "district": "Quận 8", "address": "Đại lộ Nguyễn Văn Linh, Phường 7, Quận 8", "lat": 10.7062, "lng": 106.6041, "note": "Chợ thủy hải sản và nông sản lớn nhất TP.HCM"}
+]
