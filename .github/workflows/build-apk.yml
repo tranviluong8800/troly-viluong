@@ -39,48 +39,18 @@ jobs:
             elif [ -d build ]; then
               cp -r build/* assets/web/
             fi
-            cat << 'PYEOF' > /tmp/inline_web.py
+            python3 -c '
 import pathlib, re
-
-html_path = pathlib.Path('assets/web/index.html')
-if html_path.exists():
-    html = html_path.read_text(encoding='utf-8')
-    html = re.sub(r'<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>', '', html)
-
-    catcher = (
-        '<script>'
-        'window.addEventListener("error",function(e){'
-        'document.body.innerHTML="<pre style=\\"color:#fff;background:#082f49;padding:16px;white-space:pre-wrap;font-size:13px\\">JS Error: "+(e.message||e)+"\\n"+(e.filename||"")+":"+(e.lineno||"")+"</pre>";'
-        '});'
-        'window.addEventListener("unhandledrejection",function(e){'
-        'var r=e.reason&&(e.reason.stack||e.reason.message)||String(e.reason);'
-        'document.body.innerHTML="<pre style=\\"color:#fff;background:#082f49;padding:16px;white-space:pre-wrap;font-size:13px\\">Promise Error: "+r+"</pre>";'
-        '});'
-        '</script>'
-    )
-    html = re.sub(r'(<head[^>]*>)', r'\1' + catcher, html, count=1)
-
-    def repl_css(m):
-        rel = m.group(1).lstrip('./')
-        f = pathlib.Path('assets/web') / rel
-        if f.exists():
-            return '<style>\n' + f.read_text(encoding='utf-8') + '\n</style>'
-        return m.group(0)
-
-    def repl_js(m):
-        rel = m.group(1).lstrip('./')
-        f = pathlib.Path('assets/web') / rel
-        if f.exists():
-            code = f.read_text(encoding='utf-8').replace('</script>', '<\\/script>')
-            return '<script type="module">\n' + code + '\n</script>'
-        return m.group(0)
-
-    html = re.sub(r'<link[^>]+href=["\']([^"\']+\.css)["\'][^>]*>', repl_css, html)
-    html = re.sub(r'<script[^>]+src=["\']([^"\']+\.js)["\'][^>]*>\s*</script>', repl_js, html)
-    html_path.write_text(html, encoding='utf-8')
-    print("Inline OK. HTML bytes:", html_path.stat().st_size)
-PYEOF
-            python3 /tmp/inline_web.py
+p = pathlib.Path("assets/web/index.html")
+if p.exists():
+    t = p.read_text(encoding="utf-8")
+    t = re.sub(r"<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>", "", t)
+    hook = "<script>window.addEventListener(\"error\",function(e){document.body.innerHTML=\"<pre style=color:#fff;background:#082f49;padding:16px;white-space:pre-wrap>JS: \"+(e.message||e)+\"\\n\"+(e.filename||\"\")+\":\"+(e.lineno||\"\")+\"</pre>\";});window.addEventListener(\"unhandledrejection\",function(e){var r=e.reason&&(e.reason.stack||e.reason.message)||String(e.reason);document.body.innerHTML=\"<pre style=color:#fff;background:#082f49;padding:16px;white-space:pre-wrap>Promise: \"+r+\"</pre>\";});</script>"
+    t = re.sub(r"(<head[^>]*>)", r"\1" + hook, t, count=1)
+    t = re.sub(r"<link[^>]+href=[\"'\'']([^\"'\'']+\.css)[\"'\''][^>]*>", lambda m: "<style>\n" + (pathlib.Path("assets/web") / m.group(1).lstrip("./")).read_text(encoding="utf-8") + "\n</style>" if (pathlib.Path("assets/web") / m.group(1).lstrip("./")).exists() else m.group(0), t)
+    t = re.sub(r"<script[^>]+src=[\"'\'']([^\"'\'']+\.js)[\"'\''][^>]*>\s*</script>", lambda m: "<script type=\"module\">\n" + (pathlib.Path("assets/web") / m.group(1).lstrip("./")).read_text(encoding="utf-8").replace("</script>", "<\\/script>") + "\n</script>" if (pathlib.Path("assets/web") / m.group(1).lstrip("./")).exists() else m.group(0), t)
+    p.write_text(t, encoding="utf-8")
+'
             ls -la assets/web
           fi
 
