@@ -1,66 +1,41 @@
-name: Build APK
-
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.32.5'
-          channel: 'stable'
-          cache: true
-
-      - name: Build web app into assets/web
-        run: |
-          if [ -f package.json ]; then
-            npm install --legacy-peer-deps --no-audit --no-fund
-            python3 -c "import pathlib, re; [p.write_text(re.sub(r'base\s*:\s*[\"\'][^\"\']*[\"\']', 'base: \"./\"', p.read_text())) for p in list(pathlib.Path('.').glob('vite.config.*'))]"
-            npm run build
-            rm -rf assets/web
-            mkdir -p assets/web
-            if [ -d dist ]; then
-              cp -r dist/* assets/web/
-            elif [ -d build ]; then
-              cp -r build/* assets/web/
-            fi
             if [ -f assets/web/index.html ]; then
-              python3 -c "import pathlib, re; p = pathlib.Path('assets/web/index.html'); t = p.read_text(encoding='utf-8'); t = re.sub(r'<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>', '', t); t = re.sub(r'(src|href)=\"/?(assets/web/)?assets/', r'\1=\"./assets/', t); p.write_text(t, encoding='utf-8')"
+              python3 - << 'EOF'
+import pathlib, re
+
+html_path = pathlib.Path('assets/web/index.html')
+if html_path.exists():
+    html = html_path.read_text(encoding='utf-8')
+    html = re.sub(r'<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>', '', html)
+
+    catcher = """<script>
+window.addEventListener('error', function(e) {
+  document.body.innerHTML = '<pre style="color:#fff;background:#082f49;padding:16px;white-space:pre-wrap;font-size:13px">JS Error: ' + (e.message || e) + '\\n' + (e.filename || '') + ':' + (e.lineno || '') + '</pre>';
+});
+window.addEventListener('unhandledrejection', function(e) {
+  var r = e.reason && (e.reason.stack || e.reason.message) || String(e.reason);
+  document.body.innerHTML = '<pre style="color:#fff;background:#082f49;padding:16px;white-space:pre-wrap;font-size:13px">Promise Error: ' + r + '</pre>';
+});
+</script>"""
+    html = re.sub(r'(<head[^>]*>)', r'\1\n' + catcher, html, count=1)
+
+    def replace_css(match):
+        href = match.group(1).lstrip('./')
+        css_file = pathlib.Path('assets/web') / href
+        if css_file.exists():
+            return f"<style>\n{css_file.read_text(encoding='utf-8')}\n</style>"
+        return match.group(0)
+
+    def replace_js(match):
+        src = match.group(1).lstrip('./')
+        js_file = pathlib.Path('assets/web') / src
+        if js_file.exists():
+            js_code = js_file.read_text(encoding='utf-8').replace('</script>', '<\\/script>')
+            return f"<script type=\"module\">\n{js_code}\n</script>"
+        return match.group(0)
+
+    html = re.sub(r'<link[^>]+href=["\']([^"\']+\.css)["\'][^>]*>', replace_css, html)
+    html = re.sub(r'<script[^>]+src=["\']([^"\']+\.js)["\'][^>]*>\s*</script>', replace_js, html)
+    html_path.write_text(html, encoding='utf-8')
+EOF
             fi
-            ls -la assets/web
-          fi
-
-      - name: Recreate clean Android project
-        run: |
-          rm -rf android
-          flutter create -t app --platforms android --project-name vi_luong_ai_business --org com.example .
-          python3 -c "import pathlib; p = pathlib.Path('pubspec.yaml'); t = p.read_text(); t = t if 'assets/web/' in t else t.replace('  uses-material-design: true', '  uses-material-design: true\n  assets:\n    - assets/web/'); p.write_text(t)"
-          flutter pub get
-
-      - name: Patch SDK versions
-        run: |
-          python3 -c "import pathlib, re; p = pathlib.Path('android/app/build.gradle.kts'); t = p.read_text(); t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t); t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t); t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t); t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = \"27.0.12077973\"', t) if 'ndkVersion' in t else re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = \"27.0.12077973\"', t, count=1); p.write_text(t); print(t)"
-
-      - run: flutter build apk --release --target-platform android-arm64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-release-arm64
-          path: build/app/outputs/flutter-apk/app-release.apk
-          
+            
