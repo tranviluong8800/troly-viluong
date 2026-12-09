@@ -31,6 +31,7 @@ jobs:
         run: |
           if [ -f package.json ]; then
             npm install --legacy-peer-deps --no-audit --no-fund
+            python3 -c "import pathlib, re; [p.write_text(re.sub(r'base\s*:\s*[\"\'][^\"\']*[\"\']', 'base: \"./\"', p.read_text())) for p in list(pathlib.Path('.').glob('vite.config.*'))]"
             npm run build
             rm -rf assets/web
             mkdir -p assets/web
@@ -39,33 +40,9 @@ jobs:
             elif [ -d build ]; then
               cp -r build/* assets/web/
             fi
-            python3 - << 'EOF'
-import pathlib, re
-
-html_path = pathlib.Path('assets/web/index.html')
-if html_path.exists():
-    html = html_path.read_text(encoding='utf-8')
-    html = re.sub(r'<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>', '', html)
-
-    def replace_css(match):
-        href = match.group(1).lstrip('./')
-        css_file = pathlib.Path('assets/web') / href
-        if css_file.exists():
-            return f"<style>\n{css_file.read_text(encoding='utf-8')}\n</style>"
-        return match.group(0)
-
-    def replace_js(match):
-        src = match.group(1).lstrip('./')
-        js_file = pathlib.Path('assets/web') / src
-        if js_file.exists():
-            return f"<script type=\"module\">\n{js_file.read_text(encoding='utf-8')}\n</script>"
-        return match.group(0)
-
-    html = re.sub(r'<link[^>]+href=["\']([^"\']+\.css)["\'][^>]*>', replace_css, html)
-    html = re.sub(r'<script[^>]+src=["\']([^"\']+\.js)["\'][^>]*>\s*</script>', replace_js, html)
-    html_path.write_text(html, encoding='utf-8')
-    print("Inline CSS/JS & strip external fonts done.")
-EOF
+            if [ -f assets/web/index.html ]; then
+              python3 -c "import pathlib, re; p = pathlib.Path('assets/web/index.html'); t = p.read_text(encoding='utf-8'); t = re.sub(r'<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>', '', t); t = re.sub(r'(src|href)=\"/?(assets/web/)?assets/', r'\1=\"./assets/', t); p.write_text(t, encoding='utf-8')"
+            fi
             ls -la assets/web
           fi
 
