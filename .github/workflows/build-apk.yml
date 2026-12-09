@@ -30,7 +30,7 @@ jobs:
       - name: Build web app into assets/web
         run: |
           if [ -f package.json ]; then
-            npm install
+            npm install --legacy-peer-deps --no-audit --no-fund
             python3 -c "import pathlib, re; [p.write_text(re.sub(r'base\s*:\s*[\"\'][^\"\']*[\"\']', 'base: \"./\"', p.read_text())) for p in list(pathlib.Path('.').glob('vite.config.*'))]"
             npm run build
             rm -rf assets/web
@@ -40,6 +40,10 @@ jobs:
             elif [ -d build ]; then
               cp -r build/* assets/web/
             fi
+            if [ -f assets/web/index.html ]; then
+              python3 -c "import pathlib, re; p = pathlib.Path('assets/web/index.html'); t = p.read_text(); t = re.sub(r'(src|href)=\"/?(assets/web/)?assets/', r'\1=\"./assets/', t); p.write_text(t)"
+            fi
+            ls -la assets/web
           fi
 
       - name: Recreate clean Android project
