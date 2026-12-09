@@ -108,7 +108,7 @@ class _UnifiedWebShellState extends State<UnifiedWebShell> {
             } catch (_) {}
           },
           onWebResourceError: (WebResourceError error) {
-            if (mounted) {
+            if ((error.isForMainFrame ?? true) && mounted) {
               setState(() {
                 _isLoading = false;
                 _debugMessage =
