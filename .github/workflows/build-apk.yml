@@ -29,24 +29,7 @@ jobs:
 
       - name: Patch SDK versions
         run: |
-          python3 - << 'EOF'
-import pathlib, re
-
-p = pathlib.Path('android/app/build.gradle.kts')
-t = p.read_text()
-
-t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t)
-t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t)
-t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t)
-
-if 'ndkVersion' in t:
-    t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = "27.0.12077973"', t)
-else:
-    t = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = "27.0.12077973"', t, count=1)
-
-p.write_text(t)
-print(t)
-EOF
+          python3 -c "import pathlib, re; p = pathlib.Path('android/app/build.gradle.kts'); t = p.read_text(); t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t); t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t); t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t); t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = \"27.0.12077973\"', t) if 'ndkVersion' in t else re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = \"27.0.12077973\"', t, count=1); p.write_text(t); print(t)"
 
       - run: flutter build apk --debug
 
