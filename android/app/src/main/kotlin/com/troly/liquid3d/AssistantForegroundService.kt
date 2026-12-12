@@ -415,7 +415,6 @@ class AssistantForegroundService : Service() {
             ACTION_RESTORE_PERSISTENT_STATE, null -> {
                 loadHotwordPrefs()
                 acquirePartialWakeLock()
-                // Strict default-hidden rule: never auto-show floating bubble when service restores on boot/start
                 if (activeWakeSessionId == 0L) {
                     hideBubbleOverlay(0L, force = true)
                 }
@@ -897,7 +896,6 @@ class AssistantForegroundService : Service() {
         val isLocked = ChineseRomHelper.isDeviceLocked(this)
         val isAppVisible = MainActivity.isForegroundVisible
 
-        // Case 1: User is unlocked and already inside MainActivity -> NEVER overlay floating bubble on top of the app UI
         if (isAppVisible && !isLocked) {
             hideBubbleOverlay(0L, force = true)
             wakeStage = WakeSessionStage.IDLE
@@ -912,7 +910,6 @@ class AssistantForegroundService : Service() {
             return
         }
 
-        // Case 2 & 3: Show Liquid Glass 3D bubble ONLY outside MainActivity or on lockscreen
         if (bubbleEnabled) {
             showOrUpdateBubbleState(
                 sessionId = sessionId,
@@ -921,13 +918,10 @@ class AssistantForegroundService : Service() {
             )
         }
 
-        // Case 2: Device is locked -> safely wake lockscreen UI via showWhenLocked/turnScreenOn if lockscreen assistant is ON
         if (isLocked && lockscreenEnabled) {
             wakeScreenAndShowLockscreenUi(sessionId)
         }
 
-        // Case 2 & Case 3 (user is on Lockscreen OR inside Facebook / Zalo / YouTube / CH Play / Chrome):
-        // Run single cohesive TTS -> Native Command SpeechRecognizer -> Local/AI reply -> 5s Auto-Hide!
         wakeStage = WakeSessionStage.GREETING_TTS
         eventCallback?.invoke(
             "hotword_detected",
@@ -1144,7 +1138,6 @@ class AssistantForegroundService : Service() {
     private fun processCapturedCommandNatively(sessionId: Long, rawCommand: String) {
         if (activeWakeSessionId != sessionId) return
 
-        // Manual hide voice commands -> hide immediately
         if (isHideBubbleCommand(rawCommand)) {
             recordAndEmitNativeTurn(rawCommand, "Đã ẩn bong bóng trợ lý.", "Bong bóng nổi")
             finishWakeSession(sessionId, hideBubble = true, resumeHotword = false, reason = "voice_hide")
@@ -1158,7 +1151,6 @@ class AssistantForegroundService : Service() {
             return
         }
 
-        // Pure wake repetition -> keep listening another 6s
         val plain = normalizeDiacritics(rawCommand)
         if (plain == "ok tro ly" || plain == "ok tro li" || plain == normalizeDiacritics(hotwordPhrase)) {
             startNativeCommandCapture(sessionId)
@@ -1172,14 +1164,12 @@ class AssistantForegroundService : Service() {
             return
         }
 
-        // Local quick device commands that work even when UI/WebView is dead
         val localReply = tryExecuteLocalDeviceCommand(rawCommand, plain, isLocked)
         if (localReply != null) {
             speakNativeReplyAndScheduleHide(sessionId, rawCommand, localReply.first, localReply.second)
             return
         }
 
-        // Otherwise ask AI provider failover natively on background thread
         wakeStage = WakeSessionStage.THINKING_AI
         showOrUpdateBubbleState(
             sessionId,
@@ -1218,7 +1208,6 @@ class AssistantForegroundService : Service() {
         plain: String,
         isLocked: Boolean
     ): Pair<String, String>? {
-        // 1. Flashlight on/off
         if (plain.contains("den pin") || plain.contains("den flash")) {
             val enable = !plain.contains("tat")
             val ok = toggleTorch(enable)
@@ -1230,7 +1219,6 @@ class AssistantForegroundService : Service() {
             return msg to "Điều khiển phần cứng"
         }
 
-        // 2. Time / Date
         if (plain.contains("may gio") || plain.contains("bao nhieu gio")) {
             val timeStr = SimpleDateFormat("HH 'giờ' mm 'phút'", Locale.forLanguageTag("vi-VN")).format(Date())
             return "Bây giờ là $timeStr." to "Đồng hồ"
@@ -1240,7 +1228,6 @@ class AssistantForegroundService : Service() {
             return "Hôm nay là $dateStr." to "Lịch"
         }
 
-        // 3. Maps navigation (only when unlocked)
         if (!isLocked && (plain.contains("chi duong") || plain.contains("dan duong") || plain.contains("google map"))) {
             val dest = rawCommand.replace(
                 Regex("^(?:ok\\s*trợ\\s*l[ýí][,\\s]*|hãy\\s+|chỉ\\s*đường|dẫn\\s*đường|mở\\s*(?:google\\s*)?maps?)\\s*(?:đến|tới|về)?\\s*", RegexOption.IGNORE_CASE),
@@ -1260,7 +1247,6 @@ class AssistantForegroundService : Service() {
             }
         }
 
-        // 4. Launch app cleanly if unlocked
         if (!isLocked && plain.startsWith("mo ")) {
             val target = plain.removePrefix("mo ").replace("ung dung ", "").replace("app ", "").trim()
             val pkg = when {
@@ -1416,7 +1402,6 @@ class AssistantForegroundService : Service() {
         }
     }
 
-    // Invoked ONLY when device keyguard is genuinely locked & lockscreen assistant is ON
     private fun wakeScreenAndShowLockscreenUi(sessionId: Long) {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -1451,7 +1436,6 @@ class AssistantForegroundService : Service() {
                 startActivity(appIntent)
             }
         } catch (_: Exception) {
-            // If direct launch from background is restricted by OEM lockscreen policy, use high-priority FullScreenIntent ONLY while locked
             try {
                 val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 val fullScreenPi = PendingIntent.getActivity(this, 3009, appIntent, pendingFlags)
