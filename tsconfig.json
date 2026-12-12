@@ -5,11 +5,7 @@
     "useDefineForClassFields": false,
     "module": "ESNext",
     "types": ["vite/client", "node"], 
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "isolatedModules": true,
@@ -18,16 +14,14 @@
     "jsx": "react-jsx",
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-    "strict": true, 
+    "strict": true,
     "noImplicitAny": false, 
     "paths": {
-      "@/*": [
-        "./*"
-      ]
+      "@/*": ["./src/*"] 
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src"],
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
 }
