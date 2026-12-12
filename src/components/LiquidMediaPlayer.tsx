@@ -67,7 +67,7 @@ interface YTGlobal {
 
 declare global {
   interface Window {
-    YT?: YTGlobal;
+    YT?: any; // Đã sửa thành 'any' để fix lỗi TS2717
     onYouTubeIframeAPIReady?: () => void;
   }
 }
@@ -317,7 +317,7 @@ export const LiquidMediaPlayer: React.FC = () => {
             origin: window.location.origin,
           },
           events: {
-            onReady: (e) => {
+            onReady: (e: any) => {
               if (cancelled) return;
               ytReadyRef.current = true;
               const eff = audioTaskManager.getEffectiveMediaVolume();
@@ -332,7 +332,7 @@ export const LiquidMediaPlayer: React.FC = () => {
                 // Ignore
               }
             },
-            onStateChange: (e) => {
+            onStateChange: (e: any) => {
               if (cancelled) return;
               // YT states: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
               if (e.data === 1) {
@@ -355,7 +355,7 @@ export const LiquidMediaPlayer: React.FC = () => {
                 nextTrack();
               }
             },
-            onError: (e) => {
+            onError: (e: any) => {
               if (cancelled) return;
               const code = e.data;
               const reason =
@@ -418,7 +418,7 @@ export const LiquidMediaPlayer: React.FC = () => {
 
   // Handle imperative commands from store/voice controls
   useEffect(() => {
-    return subscribeMediaPlayerCommands((cmd) => {
+    return subscribeMediaPlayerCommands((cmd: any) => {
       const track = activeTrackRef.current;
       if (cmd.type === 'stop') {
         stopEngines();
@@ -901,7 +901,7 @@ export const LiquidMediaPlayer: React.FC = () => {
                   Mở bằng ứng dụng chính thức
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {track.externalOptions.map((opt) => (
+                  {track.externalOptions.map((opt: any) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -926,7 +926,7 @@ export const LiquidMediaPlayer: React.FC = () => {
                   Danh sách kết quả ({playerState.currentIndex + 1}/{playerState.queue.length})
                 </p>
                 <div className="max-h-32 space-y-1 overflow-y-auto">
-                  {playerState.queue.map((item, idx) => (
+                  {playerState.queue.map((item: any, idx: number) => (
                     <button
                       key={item.id}
                       type="button"
