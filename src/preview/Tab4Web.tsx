@@ -14,11 +14,22 @@ import {
   Play,
   RotateCw,
   ShoppingBag,
+  UserCheck,
   X,
   Youtube,
 } from 'lucide-react';
 import { FISHING_SPOTS, GlassTheme } from './types';
 import { GlassCard, Icon3D } from './LiquidBubble3D';
+import {
+  isNativeWebSessionAvailable,
+  nativeWebGoBack,
+  nativeWebGoForward,
+  nativeWebReload,
+  openNativeWebUrl,
+  setNativeWebBounds,
+  setNativeWebVisible,
+  WEB_QUICK_LOGIN_SITES,
+} from './webSessionBridge';
 
 export type WebMode =
   | 'google'
@@ -37,8 +48,7 @@ export interface MusicPlaybackTelemetry {
   duration: number;
   title: string;
   videoId: string;
-  sourceType: 'youtube' | 'audio_fallback';
-  fallbackUrl: string;
+  sourceType: 'youtube';
 }
 
 export interface PlayerCommandResult {
@@ -55,6 +65,9 @@ export interface UnifiedPlayerHandle {
   resumeByUser: () => PlayerCommandResult;
   pauseForAssistant: () => void;
   resumeAfterAssistant: () => void;
+  stopMusicOnly: () => void;
+  stopMovieOnly: () => void;
+  stopAllMedia: () => void;
   setVolumePercent: (pct: number) => void;
   seekTo: (seconds: number) => void;
   getPlayerId: () => string;
@@ -119,9 +132,18 @@ export const Tab4Web = React.forwardRef<
     micRestartSignal: number;
     initialSeekSeconds?: number;
     isFullWeb?: boolean;
+    isTabActive?: boolean;
+    isSwiping?: boolean;
+    isDeviceLocked?: boolean;
+    homeAddress?: string;
+    homeCoords?: { lat: number; lon: number } | null;
+    isRescanningHome?: boolean;
+    onRescanHomeAddress?: () => void;
     onToggleFullWeb?: (full: boolean) => void;
+    onChangeMusicVolume?: (pct: number) => void;
     onOpenMusic?: (songName: string, isMovie?: boolean) => void;
     onRequestToggleMusic?: () => void;
+    onStartMapsNavigation?: (destination: string) => void;
     onChangeMode: (nextMode: WebMode, nextUrl: string, videoId?: string, title?: string) => void;
     onReturnToTab3: () => void;
     onTelemetryChange?: (telemetry: MusicPlaybackTelemetry) => void;
@@ -140,9 +162,18 @@ export const Tab4Web = React.forwardRef<
     micRestartSignal,
     initialSeekSeconds = 0,
     isFullWeb = false,
+    isTabActive = true,
+    isSwiping = false,
+    isDeviceLocked = false,
+    homeAddress = '',
+    homeCoords = null,
+    isRescanningHome = false,
+    onRescanHomeAddress,
     onToggleFullWeb,
+    onChangeMusicVolume,
     onOpenMusic,
     onRequestToggleMusic,
+    onStartMapsNavigation,
     onChangeMode,
     onReturnToTab3,
     onTelemetryChange,
@@ -152,24 +183,32 @@ export const Tab4Web = React.forwardRef<
   const [urlInput, setUrlInput] = useState(url);
   const [reloadTick, setReloadTick] = useState(0);
   const [commerceChannel, setCommerceChannel] = useState<'Shopee' | 'Lazada' | 'TikTok Shop'>('Shopee');
+  const isNativeWeb = isNativeWebSessionAvailable();
+  const nativeViewportRef = useRef<HTMLDivElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const lastDispatchedNativeUrlRef = useRef('');
 
-  // Single Unified Player State (YouTube YT.Player OR <audio> fallback — never both at once)
+  // Full-track YouTube IFrame Player + dedicated Music <audio> + Movie <video> (zero 29s preview fallback)
   const [userPaused, setUserPaused] = useState(false);
   const [assistantPaused, setAssistantPaused] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(334); // updates to exact duration once YT/Audio loads
-  const [sourceType, setSourceType] = useState<'youtube' | 'audio_fallback'>('youtube');
-  const [fallbackAudioUrl, setFallbackAudioUrl] = useState('');
-  const [fallbackNotice, setFallbackNotice] = useState('');
+  const [duration, setDuration] = useState(334);
+  const [directMovieUrl, setDirectMovieUrl] = useState('');
+  const [directMusicUrl, setDirectMusicUrl] = useState('');
+  const [isMutedAutoplay, setIsMutedAutoplay] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   const ytMountRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<any>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const movieVideoRef = useRef<HTMLVideoElement | null>(null);
+  const activeKindRef = useRef<'music' | 'video'>('music');
 
   const userPausedRef = useRef(userPaused);
   const assistantPausedRef = useRef(assistantPaused);
-  const sourceTypeRef = useRef(sourceType);
+  const isMutedAutoplayRef = useRef(isMutedAutoplay);
+  const autoplayCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedTimeRef = useRef(initialSeekSeconds > 0 ? initialSeekSeconds : 0);
   const ytConfirmedPlayingRef = useRef(false);
   const micGuardUntilRef = useRef(0);
@@ -180,14 +219,31 @@ export const Tab4Web = React.forwardRef<
 
   userPausedRef.current = userPaused;
   assistantPausedRef.current = assistantPaused;
-  sourceTypeRef.current = sourceType;
+  isMutedAutoplayRef.current = isMutedAutoplay;
   volumePctRef.current = musicVolumePercent;
 
-  const isMediaMode = mode === 'video' || mode === 'music' || mode === 'youtube';
+  const isMovieMode = mode === 'video' || mode === 'youtube';
+  const isMusicMode = mode === 'music';
+  const isMediaMode = isMovieMode || isMusicMode;
 
   useEffect(() => {
     setUrlInput(url);
   }, [url]);
+
+  // Listen for live URL updates from persistent Android WebView so address bar reflects logins/navigation
+  useEffect(() => {
+    if (!isNativeWeb) return;
+    const onNative = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.type !== 'web_nav_state') return;
+      const nextUrl = String(detail?.payload?.url || '');
+      if (nextUrl.startsWith('http') && document.activeElement !== urlInputRef.current) {
+        setUrlInput(nextUrl);
+      }
+    };
+    window.addEventListener('nativeEvent', onNative as EventListener);
+    return () => window.removeEventListener('nativeEvent', onNative as EventListener);
+  }, [isNativeWeb]);
 
   // Brief guard window when Mic transitions so browser focus loss doesn't permanently pause music
   useEffect(() => {
@@ -205,12 +261,11 @@ export const Tab4Web = React.forwardRef<
       duration,
       title: youtubeTitle || query || 'Không Môn Đăng Hộ Đối',
       videoId: youtubeVideoId,
-      sourceType,
-      fallbackUrl: fallbackAudioUrl,
+      sourceType: 'youtube',
     });
-  }, [isPlaying, userPaused, assistantPaused, currentTime, duration, youtubeTitle, youtubeVideoId, query, sourceType, fallbackAudioUrl]);
+  }, [isPlaying, userPaused, assistantPaused, currentTime, duration, youtubeTitle, youtubeVideoId, query]);
 
-  // Apply volume immediately (15% ducking vs 100% normal) to whichever single player is active
+  // Apply volume immediately (15% ducking vs 100% normal) across YouTube, Music <audio>, & Movie <video>
   const applyVolume = (pct: number) => {
     const clamped = Math.max(0, Math.min(100, pct));
     try {
@@ -220,8 +275,11 @@ export const Tab4Web = React.forwardRef<
     } catch {
       // ignore
     }
-    if (audioRef.current) {
-      audioRef.current.volume = clamped / 100;
+    if (musicAudioRef.current) {
+      musicAudioRef.current.volume = clamped / 100;
+    }
+    if (movieVideoRef.current) {
+      movieVideoRef.current.volume = clamped / 100;
     }
   };
 
@@ -229,20 +287,138 @@ export const Tab4Web = React.forwardRef<
     applyVolume(musicVolumePercent);
   }, [musicVolumePercent]);
 
-  const getActivePlayerId = (): string => {
-    if (sourceTypeRef.current === 'audio_fallback') {
-      return audioRef.current ? `${playerInstanceIdRef.current}:audio_fallback` : `${playerInstanceIdRef.current}:audio_null`;
+  const clearAutoplayTimer = () => {
+    if (autoplayCheckTimerRef.current) {
+      clearTimeout(autoplayCheckTimerRef.current);
+      autoplayCheckTimerRef.current = null;
     }
-    return ytPlayerRef.current ? `${playerInstanceIdRef.current}:yt_${youtubeVideoId}` : `${playerInstanceIdRef.current}:yt_unmounted`;
+  };
+
+  // Strict mutual-exclusion helpers: Music vs Movie NEVER play together!
+  const stopMusicPlayerNow = () => {
+    clearAutoplayTimer();
+    if (musicAudioRef.current) {
+      try {
+        musicAudioRef.current.pause();
+        musicAudioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (activeKindRef.current === 'music' && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.stopVideo?.();
+        ytPlayerRef.current.pauseVideo?.();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const stopMoviePlayerNow = () => {
+    clearAutoplayTimer();
+    if (movieVideoRef.current) {
+      try {
+        movieVideoRef.current.pause();
+        movieVideoRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (activeKindRef.current === 'video' && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.stopVideo?.();
+        ytPlayerRef.current.pauseVideo?.();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const stopAllMediaNow = () => {
+    clearAutoplayTimer();
+    pauseLockUntilRef.current = Date.now() + 4500;
+    setUserPaused(true);
+    userPausedRef.current = true;
+    setAssistantPaused(false);
+    assistantPausedRef.current = false;
+    setIsPlaying(false);
+    stopMusicPlayerNow();
+    stopMoviePlayerNow();
+    try {
+      ytPlayerRef.current?.stopVideo?.();
+      ytPlayerRef.current?.pauseVideo?.();
+    } catch {
+      // ignore
+    }
+  };
+
+  const getActivePlayerId = (): string => {
+    if (isMovieMode && directMovieUrl && movieVideoRef.current) {
+      return `${playerInstanceIdRef.current}:movie_video_element`;
+    }
+    if (isMusicMode && directMusicUrl && musicAudioRef.current) {
+      return `${playerInstanceIdRef.current}:music_audio_element`;
+    }
+    return ytPlayerRef.current
+      ? `${playerInstanceIdRef.current}:${isMovieMode ? 'movie' : 'music'}_yt_${youtubeVideoId}`
+      : `${playerInstanceIdRef.current}:yt_unmounted`;
+  };
+
+  const unMuteAndPlayFullYouTube = () => {
+    clearAutoplayTimer();
+    pauseLockUntilRef.current = 0;
+    setUserPaused(false);
+    userPausedRef.current = false;
+    setAssistantPaused(false);
+    assistantPausedRef.current = false;
+    setIsMutedAutoplay(false);
+    isMutedAutoplayRef.current = false;
+    setAutoplayBlocked(false);
+
+    if (isMusicMode && directMusicUrl && musicAudioRef.current) {
+      try {
+        musicAudioRef.current.muted = false;
+        musicAudioRef.current.volume = volumePctRef.current / 100;
+        void musicAudioRef.current.play();
+        setIsPlaying(true);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    if (isMovieMode && directMovieUrl && movieVideoRef.current) {
+      try {
+        movieVideoRef.current.muted = false;
+        movieVideoRef.current.volume = volumePctRef.current / 100;
+        void movieVideoRef.current.play();
+        setIsPlaying(true);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const p = ytPlayerRef.current;
+    if (p) {
+      try {
+        p.unMute?.();
+        p.setVolume?.(volumePctRef.current);
+        p.playVideo?.();
+        setIsPlaying(true);
+      } catch {
+        // ignore
+      }
+    }
   };
 
   const pauseUnified = (byAssistant = false): PlayerCommandResult => {
     const activeTitle = youtubeTitle || query || 'Không Môn Đăng Hộ Đối';
     const playerId = getActivePlayerId();
 
-    // Lock pause for 1.1s so late YouTube buffering/onStateChange(PLAYING) cannot undo pause!
     if (!byAssistant) {
-      pauseLockUntilRef.current = Date.now() + 1100;
+      pauseLockUntilRef.current = Date.now() + 2000;
       setUserPaused(true);
       userPausedRef.current = true;
       setAssistantPaused(false);
@@ -255,25 +431,30 @@ export const Tab4Web = React.forwardRef<
 
     let stoppedSomething = false;
 
-    // Defensively pause HTML <audio> if present
-    if (audioRef.current) {
+    if (musicAudioRef.current && directMusicUrl) {
       try {
-        if (!audioRef.current.paused) {
-          savedTimeRef.current = audioRef.current.currentTime || savedTimeRef.current;
-          setCurrentTime(savedTimeRef.current);
-          audioRef.current.pause();
-        }
-        if (sourceTypeRef.current === 'audio_fallback' && fallbackAudioUrl) {
-          stoppedSomething = true;
-        }
+        savedTimeRef.current = musicAudioRef.current.currentTime || savedTimeRef.current;
+        setCurrentTime(savedTimeRef.current);
+        musicAudioRef.current.pause();
+        stoppedSomething = true;
       } catch {
         // ignore
       }
     }
 
-    // Pause YouTube YT.Player instance if present
+    if (movieVideoRef.current && directMovieUrl) {
+      try {
+        savedTimeRef.current = movieVideoRef.current.currentTime || savedTimeRef.current;
+        setCurrentTime(savedTimeRef.current);
+        movieVideoRef.current.pause();
+        stoppedSomething = true;
+      } catch {
+        // ignore
+      }
+    }
+
     const p = ytPlayerRef.current;
-    if (p) {
+    if (p && !directMusicUrl && !directMovieUrl) {
       try {
         if (typeof p.getCurrentTime === 'function') {
           const t = p.getCurrentTime();
@@ -345,25 +526,39 @@ export const Tab4Web = React.forwardRef<
       userPausedRef.current = false;
       setAssistantPaused(false);
       assistantPausedRef.current = false;
+      setIsMutedAutoplay(false);
+      isMutedAutoplayRef.current = false;
+      setAutoplayBlocked(false);
     }
 
-    if (sourceTypeRef.current === 'audio_fallback' && audioRef.current) {
-      if (savedTimeRef.current > 0 && Math.abs((audioRef.current.currentTime || 0) - savedTimeRef.current) > 1.5) {
-        audioRef.current.currentTime = savedTimeRef.current;
+    if (isMusicMode && directMusicUrl && musicAudioRef.current) {
+      try {
+        musicAudioRef.current.volume = volumePctRef.current / 100;
+        void musicAudioRef.current.play();
+        setIsPlaying(true);
+        return { ok: true, playerId, currentTime: savedTimeRef.current, title: activeTitle };
+      } catch (err) {
+        return { ok: false, playerId, currentTime: savedTimeRef.current, title: activeTitle, reason: String(err) };
       }
-      audioRef.current.volume = volumePctRef.current / 100;
-      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
-      return {
-        ok: true,
-        playerId,
-        currentTime: savedTimeRef.current,
-        title: activeTitle,
-      };
+    }
+
+    if (isMovieMode && directMovieUrl && movieVideoRef.current) {
+      try {
+        movieVideoRef.current.volume = volumePctRef.current / 100;
+        void movieVideoRef.current.play();
+        setIsPlaying(true);
+        return { ok: true, playerId, currentTime: savedTimeRef.current, title: activeTitle };
+      } catch (err) {
+        return { ok: false, playerId, currentTime: savedTimeRef.current, title: activeTitle, reason: String(err) };
+      }
     }
 
     const p = ytPlayerRef.current;
     if (p && typeof p.playVideo === 'function') {
       try {
+        if (!fromAssistantResume && typeof p.unMute === 'function') {
+          p.unMute();
+        }
         if (typeof p.setVolume === 'function') p.setVolume(volumePctRef.current);
         if (typeof p.getCurrentTime === 'function' && savedTimeRef.current > 1) {
           const cur = p.getCurrentTime() || 0;
@@ -411,12 +606,12 @@ export const Tab4Web = React.forwardRef<
     savedTimeRef.current = safeSec;
     setCurrentTime(safeSec);
 
-    if (sourceTypeRef.current === 'audio_fallback' && audioRef.current) {
-      audioRef.current.currentTime = safeSec;
-      return;
-    }
     try {
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
+      if (isMusicMode && directMusicUrl && musicAudioRef.current) {
+        musicAudioRef.current.currentTime = safeSec;
+      } else if (isMovieMode && directMovieUrl && movieVideoRef.current) {
+        movieVideoRef.current.currentTime = safeSec;
+      } else if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
         ytPlayerRef.current.seekTo(safeSec, true);
       }
     } catch {
@@ -434,25 +629,51 @@ export const Tab4Web = React.forwardRef<
     resumeAfterAssistant: () => {
       playUnified(true);
     },
+    stopMusicOnly: () => {
+      stopMusicPlayerNow();
+    },
+    stopMovieOnly: () => {
+      stopMoviePlayerNow();
+    },
+    stopAllMedia: () => {
+      stopAllMediaNow();
+    },
     setVolumePercent: applyVolume,
     seekTo: seekUnified,
     getPlayerId: getActivePlayerId,
   }));
 
-  // Initialize / Switch ONE single YT.Player instance cleanly
+  // Initialize / Switch Full-Track YouTube IFrame Player API, Music (<audio>), or Movie (<video>)
   useEffect(() => {
     if (!isMediaMode) return;
     let cancelled = false;
 
+    clearAutoplayTimer();
+
+    // Enforce strict mutual exclusion BEFORE loading the new media kind
+    if (isMovieMode) {
+      stopMusicPlayerNow();
+      activeKindRef.current = 'video';
+    } else {
+      stopMoviePlayerNow();
+      activeKindRef.current = 'music';
+    }
+
     ytConfirmedPlayingRef.current = false;
+    pauseLockUntilRef.current = 0;
     setUserPaused(false);
     userPausedRef.current = false;
     setAssistantPaused(false);
     assistantPausedRef.current = false;
-    setSourceType('youtube');
-    sourceTypeRef.current = 'youtube';
-    setFallbackAudioUrl('');
-    setFallbackNotice('');
+    setIsMutedAutoplay(false);
+    isMutedAutoplayRef.current = false;
+    setAutoplayBlocked(false);
+
+    const hasDirectMovie = isMovieMode && /\.(mp4|webm|m3u8)(\?|$)/i.test(url);
+    const hasDirectMusic = isMusicMode && /\.(mp3|m4a|aac|ogg|wav|flac)(\?|$)/i.test(url);
+    setDirectMovieUrl(hasDirectMovie ? url : '');
+    setDirectMusicUrl(hasDirectMusic ? url : '');
+
     if (!appliedInitialSeekRef.current && initialSeekSeconds > 1 && playTriggerTick === 0) {
       savedTimeRef.current = initialSeekSeconds;
       setCurrentTime(initialSeekSeconds);
@@ -462,37 +683,57 @@ export const Tab4Web = React.forwardRef<
     }
     setIsPlaying(false);
 
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+    if (musicAudioRef.current) {
+      musicAudioRef.current.pause();
+      musicAudioRef.current.currentTime = 0;
+    }
+    if (movieVideoRef.current) {
+      movieVideoRef.current.pause();
+      movieVideoRef.current.currentTime = 0;
     }
 
-    const activateFallbackAudio = async () => {
-      if (cancelled || userPausedRef.current || ytConfirmedPlayingRef.current) return;
+    // If playing a direct full audio/video stream element, skip initializing YouTube IFrame Player
+    if (hasDirectMovie || hasDirectMusic) {
       try {
-        const res = await fetch(
-          `/api/audio-fallback?q=${encodeURIComponent(youtubeTitle || query || 'Anh Nhớ Em Tuấn Hưng')}`,
-        );
-        if (res.ok && !cancelled && !userPausedRef.current && !ytConfirmedPlayingRef.current) {
-          const data = (await res.json()) as { audioUrl?: string };
-          if (data.audioUrl) {
-            try {
-              ytPlayerRef.current?.stopVideo?.();
-            } catch {
-              // ignore
-            }
-            setFallbackAudioUrl(data.audioUrl);
-            setSourceType('audio_fallback');
-            sourceTypeRef.current = 'audio_fallback';
-            setFallbackNotice('YouTube chặn autoplay → Đã chuyển sang thẻ <audio> dự phòng (chạy chung 1 nút điều khiển)');
-          }
-        }
+        ytPlayerRef.current?.stopVideo?.();
+        ytPlayerRef.current?.pauseVideo?.();
       } catch {
         // ignore
       }
-    };
+      return;
+    }
 
-    const guardTimer = setTimeout(activateFallbackAudio, 4800);
+    const scheduleAutoplayRecovery = (playerInstance: any) => {
+      if (autoplayCheckTimerRef.current) {
+        clearTimeout(autoplayCheckTimerRef.current);
+      }
+      autoplayCheckTimerRef.current = setTimeout(() => {
+        if (cancelled || userPausedRef.current || assistantPausedRef.current) return;
+        try {
+          const st = playerInstance?.getPlayerState?.();
+          if (st !== 1 && st !== 3) {
+            playerInstance?.mute?.();
+            setIsMutedAutoplay(true);
+            isMutedAutoplayRef.current = true;
+            playerInstance?.playVideo?.();
+          }
+        } catch {
+          // ignore
+        }
+
+        autoplayCheckTimerRef.current = setTimeout(() => {
+          if (cancelled || userPausedRef.current || assistantPausedRef.current) return;
+          try {
+            const st = playerInstance?.getPlayerState?.();
+            if (st !== 1) {
+              setAutoplayBlocked(true);
+            }
+          } catch {
+            setAutoplayBlocked(true);
+          }
+        }, 1400);
+      }, 1200);
+    };
 
     loadYouTubeIframeApi().then((YT) => {
       if (cancelled || !ytMountRef.current) return;
@@ -500,9 +741,12 @@ export const Tab4Web = React.forwardRef<
       // Reuse existing SINGLE YT.Player instance if already created!
       if (ytPlayerRef.current && typeof ytPlayerRef.current.loadVideoById === 'function' && reloadTick === 0) {
         try {
-          ytPlayerRef.current.setVolume(volumePctRef.current);
+          ytPlayerRef.current.unMute?.();
+          ytPlayerRef.current.setVolume?.(volumePctRef.current);
           ytPlayerRef.current.loadVideoById(youtubeVideoId);
+          ytPlayerRef.current.playVideo?.();
           setIsPlaying(true);
+          scheduleAutoplayRecovery(ytPlayerRef.current);
           return;
         } catch {
           // Recreate below if stale
@@ -530,16 +774,17 @@ export const Tab4Web = React.forwardRef<
         playerVars: {
           autoplay: 1,
           playsinline: 1,
-          rel: 0,
           controls: 1,
+          rel: 0,
           enablejsapi: 1,
-          origin: window.location.origin.startsWith('http') ? window.location.origin : undefined,
+          origin: window.location.origin,
         },
         events: {
           onReady: (ev: any) => {
             if (cancelled) return;
             try {
-              ev.target.setVolume(volumePctRef.current);
+              ev.target.unMute?.();
+              ev.target.setVolume?.(volumePctRef.current);
               const d = ev.target.getDuration?.();
               if (typeof d === 'number' && d > 0) setDuration(d);
               if (!appliedInitialSeekRef.current && savedTimeRef.current > 1 && typeof ev.target.seekTo === 'function') {
@@ -547,7 +792,8 @@ export const Tab4Web = React.forwardRef<
                 ev.target.seekTo(savedTimeRef.current, true);
               }
               if (!userPausedRef.current && !assistantPausedRef.current) {
-                ev.target.playVideo();
+                ev.target.playVideo?.();
+                scheduleAutoplayRecovery(ev.target);
               }
             } catch {
               // ignore
@@ -558,7 +804,7 @@ export const Tab4Web = React.forwardRef<
             const st = ev.data;
             // 1 = PLAYING, 2 = PAUSED, 0 = ENDED
             if (st === 1) {
-              // If user JUST issued pause within last 1.1s, enforce pause immediately so YT lag never resumes it!
+              // If user JUST issued pause within last 1.5s, enforce pause immediately so YT lag never resumes it!
               if (userPausedRef.current && Date.now() < pauseLockUntilRef.current) {
                 try {
                   ev.target.pauseVideo?.();
@@ -568,12 +814,14 @@ export const Tab4Web = React.forwardRef<
                 setIsPlaying(false);
                 return;
               }
-              ytConfirmedPlayingRef.current = true;
-              if (audioRef.current && !audioRef.current.paused) {
-                audioRef.current.pause();
+              if (autoplayCheckTimerRef.current) {
+                clearTimeout(autoplayCheckTimerRef.current);
+                autoplayCheckTimerRef.current = null;
               }
-              setSourceType('youtube');
-              sourceTypeRef.current = 'youtube';
+              ytConfirmedPlayingRef.current = true;
+              const currentlyMuted = Boolean(ev.target.isMuted?.()) || isMutedAutoplayRef.current;
+              setIsMutedAutoplay(currentlyMuted);
+              setAutoplayBlocked(false);
               setUserPaused(false);
               userPausedRef.current = false;
               setIsPlaying(true);
@@ -603,7 +851,8 @@ export const Tab4Web = React.forwardRef<
           },
           onError: () => {
             if (!cancelled) {
-              activateFallbackAudio();
+              setIsPlaying(false);
+              setAutoplayBlocked(true);
             }
           },
         },
@@ -612,23 +861,13 @@ export const Tab4Web = React.forwardRef<
 
     return () => {
       cancelled = true;
-      clearTimeout(guardTimer);
+      clearAutoplayTimer();
     };
-  }, [youtubeVideoId, playTriggerTick, reloadTick, isMediaMode]);
-
-  // Auto-play fallback <audio> when activated
-  useEffect(() => {
-    if (sourceType !== 'audio_fallback' || !fallbackAudioUrl || !audioRef.current) return;
-    const el = audioRef.current;
-    el.volume = volumePctRef.current / 100;
-    if (!userPausedRef.current && !assistantPausedRef.current) {
-      el.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
-    }
-  }, [sourceType, fallbackAudioUrl]);
+  }, [youtubeVideoId, playTriggerTick, reloadTick, isMediaMode, isMovieMode, url]);
 
   // Real-time progress polling on the SINGLE YT.Player instance (updates mm:ss + seekbar)
   useEffect(() => {
-    if (!isMediaMode || sourceType !== 'youtube') return;
+    if (!isMediaMode) return;
     const iv = setInterval(() => {
       try {
         const p = ytPlayerRef.current;
@@ -647,17 +886,22 @@ export const Tab4Web = React.forwardRef<
       }
     }, 450);
     return () => clearInterval(iv);
-  }, [isMediaMode, sourceType]);
+  }, [isMediaMode]);
+
+  const lat = homeCoords?.lat ?? 10.765;
+  const lon = homeCoords?.lon ?? 106.604;
+  const areaLabel = homeAddress || 'Vị trí hiện tại';
+  const osmBbox = `${(lon - 0.04).toFixed(3)},${(lat - 0.04).toFixed(3)},${(lon + 0.04).toFixed(3)},${(lat + 0.04).toFixed(3)}`;
 
   const sources: { id: WebMode; label: string; url: string; videoId?: string; title?: string; icon: React.ReactNode }[] = [
     { id: 'google', label: 'Google', url: 'https://www.google.com/webhp?igu=1', icon: <Globe className="w-3.5 h-3.5" /> },
-    { id: 'map', label: 'Google Map', url: 'https://maps.google.com/maps?q=h%E1%BB%93+c%C3%A2u+c%C3%A1+B%C3%ACnh+T%C3%A2n+TP.HCM&hl=vi&z=13&output=embed', icon: <MapPin className="w-3.5 h-3.5" /> },
+    { id: 'map', label: 'Google Map', url: `https://maps.google.com/maps?q=${encodeURIComponent(homeAddress || `${lat},${lon}`)}&hl=vi&z=14&output=embed`, icon: <MapPin className="w-3.5 h-3.5" /> },
     { id: 'youtube', label: 'YouTube', url: 'https://www.youtube.com/watch?v=SPn106LGnjU', videoId: 'SPn106LGnjU', title: 'Anh Nhớ Em - Tuấn Hưng', icon: <Youtube className="w-3.5 h-3.5" /> },
     { id: 'music', label: 'Nhạc', url: 'https://www.youtube.com/watch?v=UVLCI5e4a_E', videoId: 'UVLCI5e4a_E', title: 'Không Môn Đăng Hộ Đối - Nguyễn Vĩ | Thái Học', icon: <Music className="w-3.5 h-3.5" /> },
     { id: 'video', label: 'Video', url: 'https://www.youtube.com/watch?v=lsQEf6W4B1w', videoId: 'lsQEf6W4B1w', title: 'Tây Du Ký 1986 - Tập 1', icon: <Film className="w-3.5 h-3.5" /> },
     { id: 'commerce', label: 'Sàn TMĐT', url: 'https://shopee.vn/search?keyword=s%E1%BB%AFa+t%E1%BA%AFm+lifebuoy', icon: <ShoppingBag className="w-3.5 h-3.5" /> },
-    { id: 'weather', label: 'Thời tiết', url: 'https://embed.windy.com/embed2.html?lat=10.765&lon=106.604&detailLat=10.765&detailLon=106.604&zoom=11&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true', icon: <CloudSun className="w-3.5 h-3.5" /> },
-    { id: 'osm_offline', label: 'OSM Sài Gòn', url: 'https://www.openstreetmap.org/export/embed.html?bbox=106.56,10.72,106.66,10.82&layer=mapnik', icon: <MapPin className="w-3.5 h-3.5" /> },
+    { id: 'weather', label: 'Thời tiết', url: `https://embed.windy.com/embed2.html?lat=${lat}&lon=${lon}&detailLat=${lat}&detailLon=${lon}&zoom=11&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true`, icon: <CloudSun className="w-3.5 h-3.5" /> },
+    { id: 'osm_offline', label: 'Bản đồ OSM', url: `https://www.openstreetmap.org/export/embed.html?bbox=${osmBbox}&layer=mapnik`, icon: <MapPin className="w-3.5 h-3.5" /> },
   ];
 
   const handleGo = async (e: React.FormEvent) => {
@@ -703,70 +947,173 @@ export const Tab4Web = React.forwardRef<
       ? `https://shopee.vn/search?keyword=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
       : commerceChannel === 'Lazada'
         ? `https://www.lazada.vn/catalog/?q=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
-        : `https://www.google.com/search?igu=1&q=${encodeURIComponent('site:tiktok.com shop ' + (query || 'sữa tắm Lifebuoy'))}`;
+        : isNativeWeb
+          ? `https://www.tiktok.com/search?q=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
+          : `https://www.google.com/search?igu=1&q=${encodeURIComponent('site:tiktok.com shop ' + (query || 'sữa tắm Lifebuoy'))}`;
 
   const activeGoogleMapUrl =
     url.includes('output=embed')
       ? url
-      : `https://maps.google.com/maps?q=${encodeURIComponent(query || 'hồ câu cá Bình Tân TP.HCM')}&hl=vi&z=13&output=embed`;
+      : `https://maps.google.com/maps?q=${encodeURIComponent(query || homeAddress || `${lat},${lon}`)}&hl=vi&z=14&output=embed`;
+
+  const nativeTargetUrl = (() => {
+    if (mode === 'map') {
+      if (url.startsWith('http') && !url.includes('output=embed')) return url;
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || homeAddress || `${lat},${lon}`)}`;
+    }
+    if (mode === 'osm_offline') {
+      return `https://www.openstreetmap.org/#map=13/${lat}/${lon}`;
+    }
+    if (mode === 'commerce') {
+      return commerceUrl;
+    }
+    if (mode === 'weather') {
+      return `https://embed.windy.com/embed2.html?lat=${lat}&lon=${lon}&detailLat=${lat}&detailLon=${lon}&zoom=11&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true`;
+    }
+    if (url === 'https://www.google.com/webhp?igu=1' || !url.startsWith('http')) {
+      return 'https://www.google.com/';
+    }
+    if (url.startsWith('https://www.google.com/search?igu=1')) {
+      return url.replace('igu=1&', '').replace('?igu=1&', '?').replace('?igu=1', '');
+    }
+    return url;
+  })();
+
+  const shouldShowNativeWeb = isNativeWeb && !isMediaMode && isTabActive && !isSwiping && !isDeviceLocked;
+
+  // Load real URL into the single persistent native Android WebView when browsing non-media modes
+  useEffect(() => {
+    if (!isNativeWeb || isMediaMode) return;
+    if (!nativeTargetUrl.startsWith('http')) return;
+    if (lastDispatchedNativeUrlRef.current !== nativeTargetUrl) {
+      lastDispatchedNativeUrlRef.current = nativeTargetUrl;
+      void openNativeWebUrl(nativeTargetUrl);
+    }
+  }, [isNativeWeb, isMediaMode, nativeTargetUrl]);
+
+  // Keep single persistent native Android WebView aligned exactly inside Tab 4 viewport (and hidden across swipes/other tabs)
+  useEffect(() => {
+    if (!isNativeWeb) return;
+    if (!shouldShowNativeWeb) {
+      void setNativeWebVisible(false);
+      return;
+    }
+
+    let rafId = 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+
+    const syncBounds = () => {
+      const el = nativeViewportRef.current;
+      if (!el) {
+        void setNativeWebVisible(false);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      // Wait until the 280ms horizontal slide transition settles inside the screen before showing overlay
+      if (rect.left < -16 || rect.right > window.innerWidth + 16 || rect.width < 40) {
+        void setNativeWebVisible(false);
+        return;
+      }
+      const bottomSafeLimit = window.innerHeight - (isFullWeb ? 88 : 94);
+      const topClamped = Math.max(0, rect.top);
+      const bottomClamped = Math.min(rect.bottom, bottomSafeLimit);
+      const visibleHeight = Math.max(0, bottomClamped - topClamped);
+      if (visibleHeight < 32) {
+        void setNativeWebVisible(false);
+        return;
+      }
+      void setNativeWebBounds({
+        left: Math.max(0, rect.left),
+        top: topClamped,
+        width: rect.width,
+        height: visibleHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        visible: true,
+      });
+    };
+
+    const scheduleSync = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncBounds);
+    };
+
+    scheduleSync();
+    [120, 295, 420].forEach((ms) => {
+      timers.push(setTimeout(scheduleSync, ms));
+    });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && nativeViewportRef.current) {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(nativeViewportRef.current);
+    }
+    window.addEventListener('resize', scheduleSync);
+    document.addEventListener('scroll', scheduleSync, { capture: true, passive: true });
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      timers.forEach((t) => clearTimeout(t));
+      ro?.disconnect();
+      window.removeEventListener('resize', scheduleSync);
+      document.removeEventListener('scroll', scheduleSync, true);
+      void setNativeWebVisible(false);
+    };
+  }, [isNativeWeb, shouldShowNativeWeb, mode, isFullWeb, reloadTick, url]);
+
+  const handleBackNav = async () => {
+    if (isNativeWeb && !isMediaMode) {
+      const went = await nativeWebGoBack();
+      if (went) return;
+    }
+    onChangeMode('google', isNativeWeb ? 'https://www.google.com/' : 'https://www.google.com/webhp?igu=1');
+  };
+
+  const handleForwardNav = () => {
+    if (isNativeWeb && !isMediaMode) {
+      void nativeWebGoForward();
+      return;
+    }
+    setReloadTick((t) => t + 1);
+  };
+
+  const handleReloadNav = () => {
+    if (isNativeWeb && !isMediaMode) {
+      void nativeWebReload();
+    }
+    setReloadTick((t) => t + 1);
+  };
 
   const displayTitle = youtubeTitle || query || 'Không Môn Đăng Hộ Đối';
   const currentlyActivePlaying = isPlaying && !userPaused && !assistantPaused;
 
   return (
     <div className={isFullWeb ? 'flex-1 min-h-0 h-full flex flex-col' : 'space-y-3 pb-28'}>
-      {/* Fallback <audio> Element (only used if YouTube autoplay is blocked) */}
-      <audio
-        ref={audioRef}
-        src={fallbackAudioUrl || undefined}
-        loop
-        onTimeUpdate={(e) => {
-          const el = e.currentTarget;
-          savedTimeRef.current = el.currentTime || 0;
-          setCurrentTime(el.currentTime || 0);
-          if (Number.isFinite(el.duration) && el.duration > 0) {
-            setDuration(el.duration);
-          }
-        }}
-        onPlay={() => {
-          setUserPaused(false);
-          userPausedRef.current = false;
-          setIsPlaying(true);
-        }}
-        onPause={() => {
-          setIsPlaying(false);
-        }}
-      />
 
       {isFullWeb ? (
-        /* Slim 1-row top bar in Full Web Mode: [⬅ Quay lại] [Thanh địa chỉ] [✕ Thoát Full] */
-        <div className="w-full h-10 px-2 bg-slate-950/90 border-b border-white/20 text-white flex items-center gap-1.5 shrink-0">
+        /* Clear top bar in Full Web Mode lowered safely below status bar icons */
+        <div className="w-full min-h-[50px] pt-2 pb-2 px-2.5 bg-slate-950/95 border-b border-white/25 text-white flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              if (mode !== 'google') {
-                onChangeMode('google', 'https://www.google.com/webhp?igu=1');
-              } else {
-                onToggleFullWeb?.(false);
-              }
-            }}
-            className="rounded-lg px-2 py-1 text-[11px] font-bold bg-white/15 hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer shrink-0"
+            onClick={() => void handleBackNav()}
+            className="rounded-xl px-2.5 py-1.5 text-xs font-extrabold bg-white/20 hover:bg-white/30 text-white inline-flex items-center gap-1 cursor-pointer shrink-0 border border-white/25"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Quay lại
           </button>
           <form onSubmit={handleGo} className="flex-1 min-w-0">
             <input
+              ref={urlInputRef}
               type="text"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              className="w-full rounded-lg px-2.5 py-1 text-[11px] font-mono bg-white/15 border border-white/25 text-white focus:outline-none truncate"
+              className="w-full rounded-xl px-2.5 py-1.5 text-[11px] font-mono bg-white/15 border border-white/30 text-white focus:outline-none truncate"
             />
           </form>
           <button
             type="button"
             onClick={() => onToggleFullWeb?.(false)}
-            className="rounded-lg px-2 py-1 text-[11px] font-bold bg-rose-500/80 hover:bg-rose-500 text-white inline-flex items-center gap-1 cursor-pointer shrink-0"
+            className="rounded-xl px-3 py-1.5 text-xs font-extrabold bg-rose-600 hover:bg-rose-500 text-white border border-rose-200/80 shadow-md inline-flex items-center gap-1 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             Thoát Full
@@ -778,7 +1125,7 @@ export const Tab4Web = React.forwardRef<
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onChangeMode('google', 'https://www.google.com/webhp?igu=1')}
+              onClick={() => void handleBackNav()}
               className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
               aria-label="Quay lại"
             >
@@ -786,7 +1133,7 @@ export const Tab4Web = React.forwardRef<
             </button>
             <button
               type="button"
-              onClick={() => setReloadTick((t) => t + 1)}
+              onClick={handleForwardNav}
               className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
               aria-label="Đi tiếp"
             >
@@ -794,6 +1141,7 @@ export const Tab4Web = React.forwardRef<
             </button>
             <form onSubmit={handleGo} className="flex-1 min-w-0">
               <input
+                ref={urlInputRef}
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
@@ -802,7 +1150,7 @@ export const Tab4Web = React.forwardRef<
             </form>
             <button
               type="button"
-              onClick={() => setReloadTick((t) => t + 1)}
+              onClick={handleReloadNav}
               className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
               aria-label="Tải lại"
             >
@@ -867,6 +1215,27 @@ export const Tab4Web = React.forwardRef<
               </button>
             ))}
           </div>
+
+          {/* One-tap Account Login Shortcuts (persisted in shared CookieManager) */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pt-0.5 border-t border-white/15">
+            <span className="text-[10px] font-bold opacity-85 inline-flex items-center gap-1 shrink-0">
+              <UserCheck className="w-3 h-3 text-emerald-300" />
+              Đăng nhập:
+            </span>
+            {WEB_QUICK_LOGIN_SITES.map((site) => (
+              <button
+                key={site.id}
+                type="button"
+                onClick={() => {
+                  lastDispatchedNativeUrlRef.current = '';
+                  onChangeMode('google', site.url);
+                }}
+                className="rounded-lg px-2 py-1 text-[10px] font-bold bg-white/15 hover:bg-white/25 text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {site.label}
+              </button>
+            ))}
+          </div>
         </GlassCard>
       )}
 
@@ -883,15 +1252,24 @@ export const Tab4Web = React.forwardRef<
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="text-xs font-bold truncate">{displayTitle}</h3>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold text-white shrink-0 ${
+                      isMovieMode ? 'bg-indigo-600' : 'bg-emerald-600'
+                    }`}
+                  >
+                    {isMovieMode ? '🎬 Trình Xem Phim' : '🎵 Trình Phát Nhạc'}
+                  </span>
+                  <h3 className="text-xs font-bold truncate">{displayTitle}</h3>
+                </div>
                 <p
-                  className={`text-[11px] font-bold ${
+                  className={`text-[11px] font-bold mt-0.5 ${
                     currentlyActivePlaying ? 'text-emerald-300' : 'text-amber-300'
                   }`}
                 >
                   {currentlyActivePlaying
                     ? `Đang phát: ${displayTitle} - ${formatMmSs(currentTime)} / ${formatMmSs(duration)}`
-                    : `⏸ Đã dừng nhạc: ${displayTitle} - ở ${formatMmSs(currentTime)} / ${formatMmSs(duration)}`}
+                    : `⏸ Đã dừng: ${displayTitle} - ở ${formatMmSs(currentTime)} / ${formatMmSs(duration)}`}
                 </p>
               </div>
               <button
@@ -912,7 +1290,7 @@ export const Tab4Web = React.forwardRef<
                 {currentlyActivePlaying ? (
                   <>
                     <Pause className="w-3.5 h-3.5" />
-                    Dừng nhạc
+                    {isMovieMode ? 'Dừng phim' : 'Dừng nhạc'}
                   </>
                 ) : (
                   <>
@@ -923,21 +1301,45 @@ export const Tab4Web = React.forwardRef<
               </button>
             </div>
 
-            {/* Real Interactive Seek Bar + Live Volume Indicator */}
-            <div className="rounded-xl p-2 bg-black/25 border border-white/15 space-y-1">
-              <input
-                type="range"
-                aria-label="Thanh tua nhạc"
-                min={0}
-                max={Math.max(1, Math.floor(duration))}
-                value={Math.min(Math.floor(duration), Math.floor(currentTime))}
-                onChange={(e) => seekUnified(Number(e.target.value))}
-                className="w-full accent-sky-400 cursor-pointer h-1.5"
-              />
-              <div className="flex items-center justify-between text-[10px] font-mono opacity-90">
-                <span>{formatMmSs(currentTime)}</span>
-                <span>Âm lượng nhạc: {musicVolumePercent}%</span>
-                <span>{formatMmSs(duration)}</span>
+            {/* Real Interactive Seek Bar + Direct YouTube Volume Control */}
+            <div className="rounded-xl p-2.5 bg-black/25 border border-white/15 space-y-2">
+              <div className="space-y-1">
+                <input
+                  type="range"
+                  aria-label="Thanh tua media"
+                  min={0}
+                  max={Math.max(1, Math.floor(duration))}
+                  value={Math.min(Math.floor(duration), Math.floor(currentTime))}
+                  onChange={(e) => seekUnified(Number(e.target.value))}
+                  className="w-full accent-sky-400 cursor-pointer h-1.5"
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono opacity-90">
+                  <span>{formatMmSs(currentTime)}</span>
+                  <span>YouTube trọn bài</span>
+                  <span>{formatMmSs(duration)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono opacity-90 shrink-0">
+                  Âm lượng: {musicVolumePercent}%
+                </span>
+                <input
+                  type="range"
+                  aria-label="Âm lượng trình phát YouTube"
+                  min={0}
+                  max={100}
+                  value={musicVolumePercent}
+                  onChange={(e) => {
+                    const nextVol = Number(e.target.value);
+                    applyVolume(nextVol);
+                    onChangeMusicVolume?.(nextVol);
+                    if (isMutedAutoplayRef.current && nextVol > 0) {
+                      unMuteAndPlayFullYouTube();
+                    }
+                  }}
+                  className="flex-1 accent-emerald-400 cursor-pointer h-1.5"
+                />
               </div>
             </div>
 
@@ -947,78 +1349,211 @@ export const Tab4Web = React.forwardRef<
               </div>
             )}
 
-            {fallbackNotice && (
-              <div className="rounded-xl p-2 text-[11px] bg-emerald-950/60 border border-emerald-400/40 text-emerald-200 flex items-center justify-between gap-2">
-                <span>{fallbackNotice}</span>
-                <a
-                  href={`https://www.youtube.com/watch?v=${youtubeVideoId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline font-bold shrink-0"
-                >
-                  Link YouTube
-                </a>
-              </div>
+            {(isMutedAutoplay || autoplayBlocked) && (
+              <button
+                type="button"
+                onClick={unMuteAndPlayFullYouTube}
+                className="w-full lg-btn-3d rounded-2xl px-4 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-rose-600 via-red-600 to-orange-500 border border-white/30 shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Youtube className="w-4 h-4 shrink-0" />
+                {isMutedAutoplay
+                  ? '🔊 Đang tự phát không tiếng — Chạm để bật âm thanh YouTube trọn bài'
+                  : '▶ Phát trực tiếp YouTube đầy đủ (không cắt 29s)'}
+              </button>
             )}
 
-            {/* Single Unified YT.Player Mount Point */}
-            <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/25">
-              <div ref={ytMountRef} className="w-full h-full" />
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] opacity-90">
-              <span>Chung 1 Player duy nhất · Chuyển Tab vẫn phát</span>
-              <a
-                href={`https://www.youtube.com/watch?v=${youtubeVideoId}`}
-                target="_blank"
-                rel="noreferrer"
-                className="underline text-sky-200 font-semibold"
-              >
-                Mở app YouTube
-              </a>
-            </div>
+            {/* Dedicated Separate Music (<audio> / Music YT) OR Movie (<video> / Movie YT) Player Viewports */}
+            {isMusicMode ? (
+              <div className="rounded-2xl p-2 bg-emerald-950/35 border border-emerald-400/30 space-y-2">
+                {directMusicUrl ? (
+                  <div className="w-full rounded-xl p-3 bg-black/50 border border-emerald-400/25 space-y-2">
+                    <div className="flex items-center gap-2.5">
+                      <img
+                        src={`https://i.ytimg.com/vi/${youtubeVideoId}/hqdefault.jpg`}
+                        alt={displayTitle}
+                        className={`w-12 h-12 rounded-xl object-cover border border-white/30 ${currentlyActivePlaying ? 'animate-pulse' : ''}`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-emerald-200 truncate">{displayTitle}</div>
+                        <div className="text-[11px] text-white/75">Trình Phát Nhạc riêng biệt (&lt;audio&gt;)</div>
+                      </div>
+                    </div>
+                    <audio
+                      ref={musicAudioRef}
+                      src={directMusicUrl}
+                      controls
+                      autoPlay
+                      className="w-full h-10"
+                      onPlay={() => {
+                        stopMoviePlayerNow();
+                        setUserPaused(false);
+                        userPausedRef.current = false;
+                        setIsPlaying(true);
+                      }}
+                      onPause={() => {
+                        setIsPlaying(false);
+                      }}
+                      onTimeUpdate={(e) => {
+                        const el = e.currentTarget;
+                        savedTimeRef.current = el.currentTime || 0;
+                        setCurrentTime(el.currentTime || 0);
+                        if (Number.isFinite(el.duration) && el.duration > 0) {
+                          setDuration(el.duration);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    onPointerDownCapture={() => {
+                      if (isMutedAutoplayRef.current || autoplayBlocked) {
+                        unMuteAndPlayFullYouTube();
+                      }
+                    }}
+                    className="w-full aspect-video rounded-xl overflow-hidden bg-black border border-emerald-400/30"
+                  >
+                    <div ref={ytMountRef} className="w-full h-full" />
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-[11px] opacity-90">
+                  <span>Trình Phát Nhạc riêng (YouTube trọn bài · tự tắt phim khi phát nhạc)</span>
+                  <button
+                    type="button"
+                    onClick={unMuteAndPlayFullYouTube}
+                    className="rounded-lg px-2 py-1 text-[10px] font-bold bg-emerald-600/85 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
+                  >
+                    Phát trọn bài Nhạc
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl p-2 bg-indigo-950/35 border border-indigo-400/30 space-y-2">
+                {directMovieUrl ? (
+                  <div className="w-full aspect-video rounded-xl overflow-hidden bg-black border border-indigo-400/30">
+                    <video
+                      ref={movieVideoRef}
+                      src={directMovieUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      className="w-full h-full object-contain"
+                      onPlay={() => {
+                        stopMusicPlayerNow();
+                        setUserPaused(false);
+                        userPausedRef.current = false;
+                        setIsPlaying(true);
+                      }}
+                      onPause={() => {
+                        setIsPlaying(false);
+                      }}
+                      onTimeUpdate={(e) => {
+                        const el = e.currentTarget;
+                        savedTimeRef.current = el.currentTime || 0;
+                        setCurrentTime(el.currentTime || 0);
+                        if (Number.isFinite(el.duration) && el.duration > 0) {
+                          setDuration(el.duration);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    onPointerDownCapture={() => {
+                      if (isMutedAutoplayRef.current || autoplayBlocked) {
+                        unMuteAndPlayFullYouTube();
+                      }
+                    }}
+                    className="w-full aspect-video rounded-xl overflow-hidden bg-black border border-indigo-400/30"
+                  >
+                    <div ref={ytMountRef} className="w-full h-full" />
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 text-[11px] opacity-90">
+                  <span>Trình Xem Phim riêng (Màn ảnh rộng · tự tắt nhạc khi mở phim)</span>
+                  <button
+                    type="button"
+                    onClick={unMuteAndPlayFullYouTube}
+                    className="rounded-lg px-2 py-1 text-[10px] font-bold bg-indigo-600/85 hover:bg-indigo-500 text-white shrink-0 cursor-pointer"
+                  >
+                    Phát trọn bộ Phim
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {(mode === 'map' || mode === 'osm_offline') && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <Icon3D size={32} gradient="linear-gradient(135deg, #34d399, #059669)">
                   <MapPin className="w-4 h-4" />
                 </Icon3D>
-                <div>
-                  <h3 className="text-xs font-bold">
-                    {mode === 'osm_offline' ? 'OpenStreetMap Sài Gòn' : 'Google Map — Địa điểm câu cá gần đây'}
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold truncate">
+                    {mode === 'osm_offline' ? 'OpenStreetMap GPS' : query ? `Google Map — ${query}` : 'Google Map — Vị trí của bạn'}
                   </h3>
-                  <p className="text-[11px]" style={{ color: theme.textSecondary }}>
-                    Bình Tân · TP. Hồ Chí Minh
+                  <p className="text-[11px] truncate" style={{ color: theme.textSecondary }}>
+                    📍 {areaLabel} (GPS tự động lưu)
                   </p>
                 </div>
               </div>
-              <a
-                href="https://www.google.com/maps/search/hồ+câu+cá+Bình+Tân+TP.HCM"
-                target="_blank"
-                rel="noreferrer"
-                className="lg-btn-3d rounded-xl px-2.5 py-1 text-[11px] font-bold text-white bg-gradient-to-br from-emerald-500 to-teal-700"
-              >
-                Mở app Map
-              </a>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onRescanHomeAddress && (
+                  <button
+                    type="button"
+                    onClick={onRescanHomeAddress}
+                    disabled={isRescanningHome}
+                    className="lg-btn-3d rounded-xl px-2 py-1 text-[11px] font-bold text-white bg-white/20 cursor-pointer disabled:opacity-60"
+                    title="Quét lại địa chỉ nhà GPS"
+                  >
+                    {isRescanningHome ? 'Đang quét...' : 'Định vị lại'}
+                  </button>
+                )}
+                {onStartMapsNavigation ? (
+                  <button
+                    type="button"
+                    onClick={() => onStartMapsNavigation(query || homeAddress || `${lat},${lon}`)}
+                    className="lg-btn-3d rounded-xl px-2.5 py-1 text-[11px] font-bold text-white bg-gradient-to-br from-emerald-500 to-teal-700 cursor-pointer"
+                  >
+                    Dẫn đường Maps
+                  </button>
+                ) : (
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || homeAddress || `${lat},${lon}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="lg-btn-3d rounded-xl px-2.5 py-1 text-[11px] font-bold text-white bg-gradient-to-br from-emerald-500 to-teal-700"
+                  >
+                    Mở app Map
+                  </a>
+                )}
+              </div>
             </div>
 
-            <div className="w-full h-60 rounded-2xl overflow-hidden border border-white/25 bg-slate-900">
-              <iframe
-                key={`map-${mode}-${reloadTick}`}
-                src={
-                  mode === 'osm_offline'
-                    ? 'https://www.openstreetmap.org/export/embed.html?bbox=106.56,10.72,106.66,10.82&layer=mapnik'
-                    : activeGoogleMapUrl
-                }
-                title="Bản đồ thực tế"
-                className="w-full h-full border-0"
-                loading="lazy"
-              />
-            </div>
+            {isNativeWeb ? (
+              <div
+                ref={nativeViewportRef}
+                className="w-full h-[54vh] min-h-[360px] rounded-2xl overflow-hidden border border-white/25 bg-white flex items-center justify-center text-slate-600 text-xs"
+              >
+                Đang tải bản đồ trong WebView lưu phiên...
+              </div>
+            ) : (
+              <div className="w-full h-60 rounded-2xl overflow-hidden border border-white/25 bg-slate-900">
+                <iframe
+                  key={`map-${mode}-${query}-${lat}-${lon}-${reloadTick}`}
+                  src={
+                    mode === 'osm_offline'
+                      ? `https://www.openstreetmap.org/export/embed.html?bbox=${osmBbox}&layer=mapnik`
+                      : activeGoogleMapUrl
+                  }
+                  title="Bản đồ thực tế"
+                  className="w-full h-full border-0"
+                  loading="lazy"
+                />
+              </div>
+            )}
 
             <div className="space-y-1.5">
               {FISHING_SPOTS.map((spot) => (
@@ -1050,7 +1585,9 @@ export const Tab4Web = React.forwardRef<
                           ? `https://shopee.vn/search?keyword=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
                           : st === 'Lazada'
                             ? `https://www.lazada.vn/catalog/?q=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
-                            : `https://www.google.com/search?igu=1&q=${encodeURIComponent('site:tiktok.com shop ' + (query || 'sữa tắm Lifebuoy'))}`;
+                            : isNativeWeb
+                              ? `https://www.tiktok.com/search?q=${encodeURIComponent(query || 'sữa tắm Lifebuoy')}`
+                              : `https://www.google.com/search?igu=1&q=${encodeURIComponent('site:tiktok.com shop ' + (query || 'sữa tắm Lifebuoy'))}`;
                       setUrlInput(targetUrl);
                     }}
                     className={`rounded-lg px-2 py-1 text-[11px] font-bold cursor-pointer ${
@@ -1074,7 +1611,7 @@ export const Tab4Web = React.forwardRef<
               </div>
             </div>
 
-            {!isFullWeb && (
+            {!isFullWeb && !isNativeWeb && (
               <div className="rounded-xl p-2.5 bg-white/10 border border-white/20 flex items-center justify-between gap-2 text-xs">
                 <span>
                   Mở trực tiếp <strong>{commerceChannel}</strong> (Shopee/Lazada chặn nhúng iframe trên trình duyệt PC,
@@ -1092,30 +1629,54 @@ export const Tab4Web = React.forwardRef<
               </div>
             )}
 
-            <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white overflow-y-auto' : 'w-full h-64 rounded-2xl overflow-hidden border border-white/25 bg-white'}>
-              <iframe
-                key={`shop-${commerceChannel}-${query}-${reloadTick}`}
-                src={`https://www.google.com/search?igu=1&q=${encodeURIComponent(
-                  `${commerceChannel} ${query || 'sữa tắm Lifebuoy'}`,
-                )}`}
-                title={`Tìm kiếm ${commerceChannel}`}
-                className={isFullWeb ? 'w-full h-full border-0 min-h-[540px]' : 'w-full h-full border-0'}
-              />
-            </div>
+            {isNativeWeb ? (
+              <div
+                ref={nativeViewportRef}
+                className={
+                  isFullWeb
+                    ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white flex items-center justify-center text-slate-600 text-xs'
+                    : 'w-full h-[54vh] min-h-[380px] rounded-2xl overflow-hidden border border-white/25 bg-white flex items-center justify-center text-slate-600 text-xs'
+                }
+              >
+                Đang mở trực tiếp {commerceChannel} trong WebView (giữ đăng nhập)...
+              </div>
+            ) : (
+              <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white overflow-y-auto' : 'w-full h-64 rounded-2xl overflow-hidden border border-white/25 bg-white'}>
+                <iframe
+                  key={`shop-${commerceChannel}-${query}-${reloadTick}`}
+                  src={`https://www.google.com/search?igu=1&q=${encodeURIComponent(
+                    `${commerceChannel} ${query || 'sữa tắm Lifebuoy'}`,
+                  )}`}
+                  title={`Tìm kiếm ${commerceChannel}`}
+                  className={isFullWeb ? 'w-full h-full border-0 min-h-[540px]' : 'w-full h-full border-0'}
+                />
+              </div>
+            )}
           </div>
         )}
 
         {mode === 'weather' && (
           <div className={isFullWeb ? 'flex-1 min-h-0 flex flex-col w-full' : 'space-y-2'}>
-            {!isFullWeb && <h3 className="text-xs font-bold">Radar Thời tiết Realtime Bình Tân</h3>}
-            <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0' : 'w-full h-72 rounded-2xl overflow-hidden border border-white/25'}>
-              <iframe
-                key={`weather-${reloadTick}`}
-                src="https://embed.windy.com/embed2.html?lat=10.765&lon=106.604&detailLat=10.765&detailLon=106.604&zoom=11&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true"
-                title="Windy Radar Thời Tiết"
-                className="w-full h-full border-0"
+            {!isFullWeb && <h3 className="text-xs font-bold">Radar Thời tiết Realtime · {areaLabel}</h3>}
+            {isNativeWeb ? (
+              <div
+                ref={nativeViewportRef}
+                className={
+                  isFullWeb
+                    ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-slate-900'
+                    : 'w-full h-[54vh] min-h-[380px] rounded-2xl overflow-hidden border border-white/25 bg-slate-900'
+                }
               />
-            </div>
+            ) : (
+              <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0' : 'w-full h-72 rounded-2xl overflow-hidden border border-white/25'}>
+                <iframe
+                  key={`weather-${lat}-${lon}-${reloadTick}`}
+                  src={`https://embed.windy.com/embed2.html?lat=${lat}&lon=${lon}&detailLat=${lat}&detailLon=${lon}&zoom=11&level=surface&overlay=rain&product=ecmwf&menu=&message=true&marker=true`}
+                  title="Windy Radar Thời Tiết"
+                  className="w-full h-full border-0"
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -1123,20 +1684,35 @@ export const Tab4Web = React.forwardRef<
           <div className={isFullWeb ? 'flex-1 min-h-0 flex flex-col w-full' : 'space-y-2'}>
             {!isFullWeb && (
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold">Trình duyệt Tab 4</span>
-                <a href={url} target="_blank" rel="noreferrer" className="underline text-sky-200">
+                <span className="font-bold">
+                  {isNativeWeb ? 'Trình duyệt WebView (tự lưu đăng nhập 24/7)' : 'Trình duyệt Tab 4'}
+                </span>
+                <a href={nativeTargetUrl} target="_blank" rel="noreferrer" className="underline text-sky-200">
                   Mở tab ngoài
                 </a>
               </div>
             )}
-            <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white' : 'w-full h-72 rounded-2xl overflow-hidden border border-white/25 bg-white'}>
-              <iframe
-                key={`web-${url}-${reloadTick}`}
-                src={url.startsWith('http') ? url : 'https://www.google.com/webhp?igu=1'}
-                title="Tab 4 Web Browser"
-                className="w-full h-full border-0"
-              />
-            </div>
+            {isNativeWeb ? (
+              <div
+                ref={nativeViewportRef}
+                className={
+                  isFullWeb
+                    ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white flex items-center justify-center text-slate-600 text-xs'
+                    : 'w-full h-[54vh] min-h-[380px] rounded-2xl overflow-hidden border border-white/25 bg-white flex items-center justify-center text-slate-600 text-xs'
+                }
+              >
+                Đang hiển thị trình duyệt lưu phiên đăng nhập...
+              </div>
+            ) : (
+              <div className={isFullWeb ? 'flex-1 min-h-0 w-full rounded-none border-0 bg-white' : 'w-full h-72 rounded-2xl overflow-hidden border border-white/25 bg-white'}>
+                <iframe
+                  key={`web-${url}-${reloadTick}`}
+                  src={url.startsWith('http') ? url : 'https://www.google.com/webhp?igu=1'}
+                  title="Tab 4 Web Browser"
+                  className="w-full h-full border-0"
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -1,4 +1,7 @@
+import { getViLuongBridge, isCapacitorNative } from './nativeBridge';
+
 const DIGITS = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+const TTS_MUTED_STORAGE_KEY = 'troly_tts_muted';
 
 declare global {
   interface Window {
@@ -90,6 +93,51 @@ class TtsStateBus {
 
 export const ttsBus = new TtsStateBus();
 
+function readInitialTtsMuted(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(TTS_MUTED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+let ttsMutedState = readInitialTtsMuted();
+if (ttsMutedState) {
+  ttsBus.setSnapshot({ statusLabel: 'TTS: Đã tắt tiếng' });
+}
+
+export function getTtsMuted(): boolean {
+  return ttsMutedState;
+}
+
+export function setTtsMuted(muted: boolean) {
+  ttsMutedState = muted;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TTS_MUTED_STORAGE_KEY, String(muted));
+    }
+  } catch {
+    // ignore
+  }
+  if (muted) {
+    ttsBus.nextSequence();
+    ttsBus.stopCurrentAudio();
+    sendNativeBridgeAction('stopSpeaking');
+    ttsBus.setSnapshot({
+      state: 'ready',
+      statusLabel: 'TTS: Đã tắt tiếng',
+      pendingSpeech: null,
+    });
+  } else {
+    ttsBus.setSnapshot({
+      state: 'ready',
+      statusLabel: 'TTS: Sẵn sàng',
+      pendingSpeech: null,
+    });
+  }
+  sendNativeBridgeAction('setTtsMuted', { muted });
+}
+
 function readThreeDigits(block: number, readZeroHundreds: boolean): string {
   const hundreds = Math.floor(block / 100);
   const tens = Math.floor((block % 100) / 10);
@@ -174,7 +222,207 @@ export function sendNativeBridgeAction(action: string, payload: Record<string, u
       return false;
     }
   }
-  return false;
+
+  const bridge = getViLuongBridge();
+  if (!bridge) {
+    return false;
+  }
+
+  try {
+    switch (action) {
+      case 'speak': {
+        const volume = typeof payload.volume === 'number' ? payload.volume : 0.9;
+        const rate = typeof payload.rate === 'number' ? payload.rate : 1.0;
+        const pitch = typeof payload.pitch === 'number' ? payload.pitch : 1.0;
+        bridge.updateTtsSettings({ volume, rate, pitch }).catch(() => {});
+        bridge
+          .speakNative({
+            text: String(payload.text || ''),
+            normalize: payload.normalize !== false,
+            interrupt: payload.interrupt !== false,
+          })
+          .catch(() => {});
+        return true;
+      }
+      case 'stopSpeaking':
+        bridge.stopSpeaking().catch(() => {});
+        return true;
+      case 'setTtsMuted':
+        bridge.setTtsMuted({ muted: Boolean(payload.muted) }).catch(() => {});
+        return true;
+      case 'updateTtsSettings':
+        bridge
+          .updateTtsSettings({
+            volume: typeof payload.volume === 'number' ? payload.volume : 0.9,
+            rate: typeof payload.rate === 'number' ? payload.rate : 1.0,
+            pitch: typeof payload.pitch === 'number' ? payload.pitch : 1.0,
+          })
+          .catch(() => {});
+        return true;
+      case 'startListening':
+        if (payload.mode === 'waiting_wake') {
+          bridge.startHotwordService().catch(() => {});
+        } else {
+          bridge.pauseHotwordForSpeech().catch(() => {});
+        }
+        return true;
+      case 'stopListening':
+        bridge.stopHotwordService().catch(() => {});
+        return true;
+      case 'pauseListening':
+        bridge.pauseHotwordForSpeech().catch(() => {});
+        return true;
+      case 'resumeListening':
+        bridge.resumeHotwordAfterSpeech().catch(() => {});
+        return true;
+      case 'setHotword':
+        bridge.setHotword({ hotword: String(payload.phrase || 'OK trợ lý') }).catch(() => {});
+        return true;
+      case 'setLockscreenEnabled':
+        bridge.setLockscreenEnabled({ enabled: Boolean(payload.enabled) }).catch(() => {});
+        return true;
+      case 'showMusicIsland':
+        bridge
+          .showMusicIsland({
+            title: String(payload.title || 'Đang phát nhạc'),
+            playing: Boolean(payload.playing ?? true),
+          })
+          .catch(() => {});
+        return true;
+      case 'hideMusicIsland':
+        bridge.hideMusicIsland().catch(() => {});
+        return true;
+      case 'showFloatingBubble':
+        bridge
+          .showFloatingBubble({
+            listening: Boolean(payload.listening ?? true),
+            state: typeof payload.state === 'string' ? payload.state : undefined,
+            statusText: typeof payload.statusText === 'string' ? payload.statusText : undefined,
+          })
+          .catch(() => {});
+        return true;
+      case 'hideFloatingBubble':
+        bridge.hideFloatingBubble().catch(() => {});
+        return true;
+      case 'setBubbleListening':
+        bridge.setBubbleListening({ listening: Boolean(payload.listening) }).catch(() => {});
+        return true;
+      case 'setBubbleEnabled':
+        bridge.setBubbleEnabled({ enabled: Boolean(payload.enabled ?? true) }).catch(() => {});
+        return true;
+      case 'syncAssistantTile':
+        bridge.syncAssistantTile({ enabled: Boolean(payload.enabled) }).catch(() => {});
+        return true;
+      case 'setQuickSettingsTileVisible':
+        bridge.setQuickSettingsTileVisible({ visible: Boolean(payload.visible ?? true) }).catch(() => {});
+        return true;
+      case 'requestAddQuickSettingsTile':
+        bridge.requestAddQuickSettingsTile().catch(() => {});
+        return true;
+      case 'openOverlaySettings':
+        bridge.openOverlaySettings().catch(() => {});
+        return true;
+      case 'openNotificationListener':
+      case 'openNotificationListenerSettings':
+        bridge.openNotificationListenerSettings().catch(() => {});
+        return true;
+      case 'openBatteryWhitelist':
+        bridge.openBatteryWhitelist().catch(() => {});
+        return true;
+      case 'requestIgnoreBattery':
+        bridge.requestIgnoreBattery().catch(() => {});
+        return true;
+      case 'openOemAutoStartSettings':
+        bridge.openOemAutoStartSettings().catch(() => {});
+        return true;
+      case 'openOemBatteryOptimizationSettings':
+        bridge.openOemBatteryOptimizationSettings().catch(() => {});
+        return true;
+      case 'openAccessibilitySettings':
+        bridge.openAccessibilitySettings().catch(() => {});
+        return true;
+      case 'openSystemSetting':
+        bridge.openSystemSetting({ target: String(payload.target || '') }).catch(() => {});
+        return true;
+      case 'openAppDetailsSettings':
+      case 'openAppSettings':
+        bridge.openAppDetailsSettings().catch(() => {});
+        return true;
+      case 'openExternalUrl':
+        bridge.openExternalUrl({ url: String(payload.url || 'https://www.google.com') }).catch(() => {});
+        return true;
+      case 'launchApp':
+        bridge.launchAppByName({ name: String(payload.name || '') }).catch(() => {});
+        return true;
+      case 'makeCall':
+        bridge.makePhoneCall({ phone: String(payload.phone || '') }).catch(() => {});
+        return true;
+      case 'composeSms':
+        bridge
+          .composeSms({ phone: String(payload.phone || ''), body: String(payload.body || '') })
+          .catch(() => {});
+        return true;
+      case 'controlWifi':
+        bridge.controlWifi({ enable: Boolean(payload.enable ?? true) }).catch(() => {});
+        return true;
+      case 'controlBluetooth':
+        bridge.controlBluetooth({ enable: Boolean(payload.enable ?? true) }).catch(() => {});
+        return true;
+      case 'setVolumePercent':
+        bridge.setSystemVolume({ percent: Number(payload.percent ?? 60) }).catch(() => {});
+        return true;
+      case 'saveApiKeysConfig':
+        bridge
+          .saveApiKeysConfig({
+            routingMode: String(payload.routingMode || 'priority'),
+            slots: Array.isArray(payload.slots) ? payload.slots : [],
+          })
+          .catch(() => {});
+        return true;
+      case 'resetApiKeyStatuses':
+        bridge.resetApiKeyStatuses().catch(() => {});
+        return true;
+      case 'setFlashlight':
+        bridge.setFlashlight({ enable: Boolean(payload.enable ?? true) }).catch(() => {});
+        return true;
+      case 'openGoogleMapsNavigation':
+        bridge.openGoogleMapsNavigation({ destination: String(payload.destination || '') }).catch(() => {});
+        return true;
+      case 'saveNotificationSettings':
+        bridge
+          .saveNotificationSettings({
+            enabled: Boolean(payload.enabled ?? true),
+            silenceDnd: Boolean(payload.silenceDnd ?? true),
+            read24h: Boolean(payload.read24h ?? true),
+            selectedHours: Array.isArray(payload.selectedHours) ? (payload.selectedHours as number[]) : [],
+            selectedPkgs: Array.isArray(payload.selectedPkgs) ? (payload.selectedPkgs as string[]) : [],
+          })
+          .catch(() => {});
+        return true;
+      case 'getInstalledApps':
+        bridge
+          .getInstalledApps()
+          .then((res) => {
+            const apps = (res?.apps || []).map((a) => ({
+              name: a.appName || a.packageName,
+              pkg: a.packageName,
+              category: a.category || 'installed',
+            }));
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('nativeInstalledApps', { detail: { apps } }));
+            }
+          })
+          .catch(() => {});
+        return true;
+      case 'requestAllRuntimePermissions':
+        bridge.requestMicPermission().catch(() => {});
+        return true;
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
 }
 
 export type TingVolumeLevel = 'low' | 'medium' | 'high';
@@ -452,6 +700,17 @@ export async function replayBlockedSpeech() {
 }
 
 export async function speakBrowserVoice(text: string, options: SpeakOptions = {}) {
+  if (ttsMutedState) {
+    ttsBus.setSnapshot({
+      state: 'ready',
+      statusLabel: 'TTS: Đã tắt tiếng',
+      pendingSpeech: null,
+    });
+    options.onStatus?.('TTS: Đã tắt tiếng');
+    options.onDone?.();
+    return;
+  }
+
   const content = options.normalize === false ? text : normalizeVietnameseForSpeech(text);
   if (!content) {
     options.onDone?.();
@@ -459,10 +718,16 @@ export async function speakBrowserVoice(text: string, options: SpeakOptions = {}
   }
 
   const volume = options.volume ?? 0.9;
-  const rate = options.rate ?? 1.04;
-  const pitch = options.pitch ?? 1.05;
+  const rate = options.rate ?? 1.0;
+  const pitch = options.pitch ?? 1.0;
   const estimatedMs = Math.max(2400, Math.min(20000, content.length * 85));
   const seq = ttsBus.nextSequence();
+  let doneCalled = false;
+  const callDoneOnce = () => {
+    if (doneCalled) return;
+    doneCalled = true;
+    options.onDone?.();
+  };
 
   options.onBeforeSpeak?.(estimatedMs);
   ttsBus.setSnapshot({
@@ -472,44 +737,69 @@ export async function speakBrowserVoice(text: string, options: SpeakOptions = {}
   });
   options.onStatus?.('TTS: Đang nói...');
 
-  // 0. Native Android APK bridge (separate Notification/Assistant stream)
+  // 0. Native Android bridge (Capacitor ViLuongBridgePlugin or legacy AndroidBridge)
   if (
+    isCapacitorNative() &&
     sendNativeBridgeAction('speak', {
       text: content,
       volume,
       rate,
       pitch,
+      normalize: false,
+      interrupt: true,
     })
   ) {
-    setTimeout(() => {
-      if (ttsBus.getCurrentSeq() === seq) {
-        ttsBus.setSnapshot({ state: 'ready', statusLabel: 'TTS: Sẵn sàng', pendingSpeech: null });
-        options.onStatus?.('TTS: Sẵn sàng');
-        options.onDone?.();
+    let finished = false;
+    let nativeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const finishNativeSpeak = () => {
+      if (finished) return;
+      finished = true;
+      if (nativeFallbackTimer) {
+        clearTimeout(nativeFallbackTimer);
+        nativeFallbackTimer = null;
       }
-    }, estimatedMs);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('nativeTtsDone', finishNativeSpeak);
+      }
+      if (ttsBus.getCurrentSeq() === seq) {
+        const nextLabel = ttsMutedState ? 'TTS: Đã tắt tiếng' : 'TTS: Sẵn sàng';
+        ttsBus.setSnapshot({ state: 'ready', statusLabel: nextLabel, pendingSpeech: null });
+        options.onStatus?.(nextLabel);
+      }
+      callDoneOnce();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('nativeTtsDone', finishNativeSpeak, { once: true });
+    }
+    nativeFallbackTimer = setTimeout(finishNativeSpeak, estimatedMs + 1200);
     return;
   }
 
   // Layer 1: Browser speechSynthesis (vi-VN)
   const layer1 = await tryWebSpeechSynthesis(content, volume, rate, pitch, seq);
-  if (ttsBus.getCurrentSeq() !== seq) return;
+  if (ttsBus.getCurrentSeq() !== seq) {
+    callDoneOnce();
+    return;
+  }
 
   if (layer1 === 'played') {
     ttsBus.setSnapshot({ state: 'ready', statusLabel: 'TTS: Sẵn sàng', pendingSpeech: null });
     options.onStatus?.('TTS: Sẵn sàng');
-    options.onDone?.();
+    callDoneOnce();
     return;
   }
 
   // Layer 2: Audio TTS via /api/tts-audio proxy + Google Translate TTS fallback
   const layer2 = await tryGoogleTranslateAudioTts(content, volume, rate, seq);
-  if (ttsBus.getCurrentSeq() !== seq) return;
+  if (ttsBus.getCurrentSeq() !== seq) {
+    callDoneOnce();
+    return;
+  }
 
   if (layer2) {
     ttsBus.setSnapshot({ state: 'ready', statusLabel: 'TTS: Sẵn sàng', pendingSpeech: null });
     options.onStatus?.('TTS: Sẵn sàng');
-    options.onDone?.();
+    callDoneOnce();
     return;
   }
 
@@ -520,5 +810,5 @@ export async function speakBrowserVoice(text: string, options: SpeakOptions = {}
     pendingSpeech: { text: content, volume, rate, pitch },
   });
   options.onStatus?.('TTS: Bị chặn - đã dùng TTS dự phòng');
-  options.onDone?.();
+  callDoneOnce();
 }

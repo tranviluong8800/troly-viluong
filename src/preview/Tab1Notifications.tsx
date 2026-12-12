@@ -56,6 +56,8 @@ export function Tab1Notifications({
   onRescanApps,
   appVolume,
   activeVoice,
+  homeAddress,
+  onSyncNotifSettings,
   onAddHistory,
 }: {
   theme: GlassTheme;
@@ -67,9 +69,24 @@ export function Tab1Notifications({
   onRescanApps: () => Promise<number>;
   appVolume: number;
   activeVoice: VoicePackItem;
+  homeAddress: string;
+  onSyncNotifSettings: (settings: {
+    enabled: boolean;
+    silenceDnd: boolean;
+    read24h: boolean;
+    selectedHours: number[];
+    selectedPkgs: string[];
+  }) => void;
   onAddHistory: (entry: { category: 'notification'; title: string; content: string; source: string }) => void;
 }) {
-  const [masterEnabled, setMasterEnabled] = useState(true);
+  const [masterEnabled, setMasterEnabled] = useState<boolean>(() => {
+    try {
+      const val = localStorage.getItem('troly_notif_master_enabled');
+      return val === null ? true : val === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [read24h, setRead24h] = useState<boolean>(() => {
     try {
       const val = localStorage.getItem('troly_read_24h');
@@ -136,6 +153,25 @@ export function Tab1Notifications({
     setScanNotice(`Đã tìm thấy ${apps.length} app`);
   }, [apps.length]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('troly_notif_master_enabled', String(masterEnabled));
+    } catch {
+      // ignore
+    }
+  }, [masterEnabled]);
+
+  useEffect(() => {
+    const selectedPkgs = apps.filter((a) => a.selected).map((a) => a.pkg);
+    onSyncNotifSettings({
+      enabled: masterEnabled,
+      silenceDnd,
+      read24h,
+      selectedHours,
+      selectedPkgs,
+    });
+  }, [masterEnabled, silenceDnd, read24h, selectedHours, apps]);
+
   const showHourToast = (msg: string) => {
     setScheduleToast(msg);
     setTimeout(() => setScheduleToast(''), 2600);
@@ -193,12 +229,15 @@ export function Tab1Notifications({
       a.name.toLowerCase().includes(searchApp.toLowerCase()) ||
       a.pkg.toLowerCase().includes(searchApp.toLowerCase()),
   );
-  const isSystemApp = (a: InstalledAppMock) =>
-    a.category === 'system' ||
-    a.pkg === 'com.android.mms' ||
-    a.pkg === 'com.android.dialer' ||
-    a.pkg === 'com.vnid' ||
-    a.pkg === 'com.android.settings';
+  const isSystemApp = (a: InstalledAppMock) => {
+    if (a.pkg === 'com.vnid') return false;
+    return (
+      a.category === 'system' ||
+      a.pkg === 'com.android.mms' ||
+      a.pkg === 'com.android.dialer' ||
+      a.pkg === 'com.android.settings'
+    );
+  };
 
   const installedGroupApps = apps.filter((a) => !isSystemApp(a));
   const systemGroupApps = apps.filter((a) => isSystemApp(a));
@@ -210,7 +249,15 @@ export function Tab1Notifications({
     setIsSavingApps(true);
     setTimeout(() => {
       const selectedIds = apps.filter((a) => a.selected).map((a) => a.id);
+      const selectedPkgs = apps.filter((a) => a.selected).map((a) => a.pkg);
       onSaveSelectedApps(selectedIds);
+      onSyncNotifSettings({
+        enabled: masterEnabled,
+        silenceDnd,
+        read24h,
+        selectedHours,
+        selectedPkgs,
+      });
       try {
         localStorage.setItem('troly_apps_collapsed', 'true');
       } catch {
@@ -219,7 +266,7 @@ export function Tab1Notifications({
       setIsSavingApps(false);
       setIsAppListCollapsed(true);
       setAppSaveFeedback(`✅ Đã lưu! Đang đọc thông báo từ ${selectedIds.length} app`);
-    }, 1000);
+    }, 600);
   };
 
   const handleExpandAppsForEdit = () => {
@@ -231,8 +278,8 @@ export function Tab1Notifications({
     }
   };
 
-  const weatherMessage =
-    'Lương ơi sau 1 giờ sẽ có mưa to ở Bình Tân, anh nhớ về nhà sớm nhé, nếu ra đường nhớ mang theo áo mưa.';
+  const locationLabel = homeAddress || 'khu vực của anh';
+  const weatherMessage = `Lương ơi sau 1 giờ sẽ có mưa to ở ${locationLabel}, anh nhớ về nhà sớm nhé, nếu ra đường nhớ mang theo áo mưa.`;
 
   const handleReadSampleNotification = () => {
     if (!isCurrentHourPermitted()) {
@@ -289,9 +336,9 @@ export function Tab1Notifications({
     });
     onAddHistory({
       category: 'notification',
-      title: 'Cảnh báo thời tiết Bình Tân (+1 giờ)',
+      title: `Cảnh báo thời tiết ${locationLabel} (+1 giờ)`,
       content: weatherMessage,
-      source: 'GPS Bình Tân',
+      source: `GPS ${locationLabel}`,
     });
   };
 
@@ -530,7 +577,7 @@ export function Tab1Notifications({
               <div>
                 <h3 className="font-bold text-sm">Cảnh báo thời tiết trước 1 giờ</h3>
                 <span className="text-[11px] font-semibold block" style={{ color: theme.textSecondary }}>
-                  GPS: Bình Tân · {weatherAlertEnabled ? 'Đang BẬT' : 'Đang TẮT'}
+                  GPS: {homeAddress || 'Đang tự quét...'} · {weatherAlertEnabled ? 'Đang BẬT' : 'Đang TẮT'}
                 </span>
               </div>
               <Toggle3D
@@ -677,7 +724,7 @@ export function Tab1Notifications({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-extrabold truncate">
-                    📱 App đã cài đặt (Chrome, Telegram, WhatsApp, Instagram, Zalo, Facebook...)
+                    📱 App đã cài đặt (Zalo, Facebook, Messenger, VNeID, Chrome...)
                   </div>
                   <div className="text-[11px] font-semibold text-emerald-300">
                     Đã chọn {installedGroupApps.filter((a) => a.selected).length} / {installedGroupApps.length} app
@@ -740,7 +787,7 @@ export function Tab1Notifications({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-extrabold truncate">
-                    ⚙️ App hệ thống (VNeID, Cuộc gọi hệ thống, SMS, Cài đặt...)
+                    ⚙️ App hệ thống (Cuộc gọi hệ thống, SMS, Cài đặt...)
                   </div>
                   <div className="text-[11px] font-semibold text-emerald-300">
                     Đã chọn {systemGroupApps.filter((a) => a.selected).length} / {systemGroupApps.length} app

@@ -1,65 +1,91 @@
-name: Build APK
+name: Build TroLy Liquid 3D Capacitor Android APK
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
+    name: Build Capacitor Android APK
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
-      - uses: actions/setup-java@v4
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.32.5'
-          channel: 'stable'
-          cache: true
-
-      - name: Build web app into assets/web
+      - name: Ensure Android SDK 37 & Build Tools 37.0.0
         run: |
-          if [ -f package.json ]; then
-            npm install --legacy-peer-deps --no-audit --no-fund
-            npm run build
-            rm -rf assets/web
-            mkdir -p assets/web
-            if [ -d dist ]; then
-              cp -r dist/* assets/web/
-            elif [ -d build ]; then
-              cp -r build/* assets/web/
-            fi
-            if [ -f assets/web/index.html ]; then
-              python3 -c 'import pathlib, re; p = pathlib.Path("assets/web/index.html"); s = p.read_text(encoding="utf-8"); s = re.sub(r"<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>", "", s); s = s.replace("href=\"/assets/", "href=\"./assets/").replace("src=\"/assets/", "src=\"./assets/"); p.write_text(s, encoding="utf-8")'
-            fi
-            ls -la assets/web
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" || true
+          fi
+          if [ ! -d "$SDK_ROOT/platforms/android-37" ] && [ -d "$SDK_ROOT/platforms/android-37.0" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+          fi
+          ls -la "$SDK_ROOT/platforms" || true
 
-      - name: Recreate clean Android project
+      - name: Install Node dependencies (--legacy-peer-deps)
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript check (lint)
+        run: npm run lint
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Enforce Gradle 9.6.0, ProGuard optimize & manifest permissions
         run: |
-          rm -rf android
-          flutter create -t app --platforms android --project-name vi_luong_ai_business --org com.example .
-          python3 -c "import pathlib; p = pathlib.Path('pubspec.yaml'); t = p.read_text(); t = t if 'assets/web/' in t else t.replace('  uses-material-design: true', '  uses-material-design: true\n  assets:\n    - assets/web/'); p.write_text(t)"
-          flutter pub get
+          grep -q "gradle-9.6.0-bin.zip" android/gradle/wrapper/gradle-wrapper.properties
+          ! grep -qE "gradle-8\.7|gradle-9\.8\.2" android/gradle/wrapper/gradle-wrapper.properties
+          find android node_modules/@capacitor* node_modules/@capacitor-community -type f \( -name "*.gradle" -o -name "*.gradle.kts" \) 2>/dev/null | xargs -r sed -i "s/getDefaultProguardFile('proguard-android.txt')/getDefaultProguardFile('proguard-android-optimize.txt')/g"
+          find android node_modules/@capacitor* node_modules/@capacitor-community -type f \( -name "*.gradle" -o -name "*.gradle.kts" \) 2>/dev/null | xargs -r sed -i 's/getDefaultProguardFile("proguard-android.txt")/getDefaultProguardFile("proguard-android-optimize.txt")/g'
+          if grep -rn "proguard-android\.txt" android/; then
+            echo "Found forbidden proguard-android.txt in android/"
+            exit 1
+          fi
+          grep -q "android.permission.RECORD_AUDIO" android/app/src/main/AndroidManifest.xml
+          grep -q "AssistantForegroundService" android/app/src/main/AndroidManifest.xml
+          test -f android/app/src/main/res/values/colors.xml
+          test -f android/app/src/main/res/values/styles.xml
+          test -f android/app/src/main/assets/public/index.html
 
-      - name: Patch SDK versions
+      - name: Build Android Debug & Release APKs
         run: |
-          python3 -c "import pathlib, re; p = pathlib.Path('android/app/build.gradle.kts'); t = p.read_text(); t = re.sub(r'compileSdk\s*=\s*.*', 'compileSdk = 35', t); t = re.sub(r'targetSdk\s*=\s*.*', 'targetSdk = 35', t); t = re.sub(r'minSdk\s*=\s*.*', 'minSdk = 24', t); t = re.sub(r'ndkVersion\s*=\s*.*', 'ndkVersion = \"27.0.12077973\"', t) if 'ndkVersion' in t else re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = \"27.0.12077973\"', t, count=1); p.write_text(t); print(t)"
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - run: flutter build apk --release --target-platform android-arm64
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload Android Debug APK Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: app-release-arm64
-          path: build/app/outputs/flutter-apk/app-release.apk
-          
+          name: TroLyLiquid3D-Capacitor-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload Android Release Unsigned APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TroLyLiquid3D-Capacitor-Release-Unsigned-APK
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 30

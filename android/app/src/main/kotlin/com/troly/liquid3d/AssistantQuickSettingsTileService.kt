@@ -11,19 +11,26 @@ import android.service.quicksettings.TileService
 class AssistantQuickSettingsTileService : TileService() {
 
     companion object {
-        const val PREFS_NAME = "FlutterSharedPreferences"
-        const val KEY_ASSISTANT_TILE_ENABLED = "flutter.assistant_tile_enabled"
-        const val KEY_QS_TILE_VISIBLE = "flutter.qs_tile_visible"
-        const val KEY_QS_TILE_ADDED = "flutter.qs_tile_added"
+        const val PREFS_NAME = NativeTtsEngine.PREFS_NAME
+        const val KEY_ASSISTANT_TILE_ENABLED = "assistant_tile_enabled"
+        const val KEY_QS_TILE_VISIBLE = "qs_tile_visible"
+        const val KEY_QS_TILE_ADDED = "qs_tile_added"
 
         fun isAssistantEnabled(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_ASSISTANT_TILE_ENABLED, false)
+            return if (prefs.contains(AssistantForegroundService.KEY_HOTWORD_ENABLED)) {
+                prefs.getBoolean(AssistantForegroundService.KEY_HOTWORD_ENABLED, false)
+            } else {
+                prefs.getBoolean(KEY_ASSISTANT_TILE_ENABLED, false)
+            }
         }
 
         fun setAssistantEnabled(context: Context, enabled: Boolean) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_ASSISTANT_TILE_ENABLED, enabled).apply()
+            prefs.edit()
+                .putBoolean(KEY_ASSISTANT_TILE_ENABLED, enabled)
+                .putBoolean(AssistantForegroundService.KEY_HOTWORD_ENABLED, enabled)
+                .apply()
             refreshTile(context)
         }
 
@@ -72,31 +79,35 @@ class AssistantQuickSettingsTileService : TileService() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(KEY_ASSISTANT_TILE_ENABLED, nextEnabled)
+            .putBoolean(AssistantForegroundService.KEY_HOTWORD_ENABLED, nextEnabled)
             .putBoolean(KEY_QS_TILE_ADDED, true)
             .apply()
 
         updateTileUi(nextEnabled)
 
-        if (nextEnabled) {
-            val svc = Intent(this, AssistantForegroundService::class.java).apply {
-                action = AssistantForegroundService.ACTION_ENABLE_FROM_TILE
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc)
+        try {
+            if (nextEnabled) {
+                val svc = Intent(this, AssistantForegroundService::class.java).apply {
+                    action = AssistantForegroundService.ACTION_ENABLE_FROM_TILE
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc)
+                } else {
+                    startService(svc)
+                }
+                NativeTtsEngine.speak(this, "Dạ em đã bật, em nghe đây ạ", normalize = false, interrupt = true)
             } else {
-                startService(svc)
+                val svc = Intent(this, AssistantForegroundService::class.java).apply {
+                    action = AssistantForegroundService.ACTION_DISABLE_FROM_TILE
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc)
+                } else {
+                    startService(svc)
+                }
+                NativeTtsEngine.speak(this, "Dạ em tắt đây ạ", normalize = false, interrupt = true)
             }
-            NativeTtsEngine.speak(this, "Dạ em đã bật, em nghe đây ạ", normalize = false, interrupt = true)
-        } else {
-            val svc = Intent(this, AssistantForegroundService::class.java).apply {
-                action = AssistantForegroundService.ACTION_DISABLE_FROM_TILE
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(svc)
-            } else {
-                startService(svc)
-            }
-            NativeTtsEngine.speak(this, "Dạ em tắt đây ạ", normalize = false, interrupt = true)
+        } catch (_: Exception) {
         }
 
         AssistantForegroundService.eventCallback?.invoke(

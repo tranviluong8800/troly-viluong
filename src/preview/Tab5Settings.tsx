@@ -31,7 +31,18 @@ import {
   VoicePackItem,
 } from './types';
 import { GlassCard, Icon3D, Toggle3D } from './LiquidBubble3D';
+import { DefaultAssistantCard } from './DefaultAssistantCard';
+import { SavedAccountsCard } from './SavedAccountsCard';
 import { checkSingleApiKey } from './apiKeyManager';
+import {
+  BackgroundProtectionStatus,
+  checkNativeMicPermission,
+  getBackgroundProtectionStatusNative,
+  isCapacitorNative,
+  MicPermissionState,
+  openNativeAppSettings,
+  requestNativeMicPermission,
+} from './nativeBridge';
 import {
   playWakeTingSound,
   replayBlockedSpeech,
@@ -57,7 +68,7 @@ const ALL_PERMISSIONS: PermissionItem[] = [
   { id: 'accessibility', label: '4. Quyền Trợ năng (Accessibility)', desc: 'Hỗ trợ bật/mở app tự động không giới hạn', bridgeAction: 'openAccessibilitySettings' },
   { id: 'battery', label: '5. Chạy nền & Bỏ tối ưu pin', desc: 'Foreground 24/24 • Không bị Android đóng tiến trình', bridgeAction: 'requestIgnoreBattery' },
   { id: 'autostart', label: '6. Tự khởi động (Xiaomi / Oppo / Vivo)', desc: 'Autostart ROM nội địa Trung Quốc khi khởi động lại', bridgeAction: 'openBatteryWhitelist' },
-  { id: 'gps', label: '7. Vị trí GPS thời gian thực', desc: 'Cảnh báo mưa Bình Tân trước 1 giờ & chỉ đường Google Map', bridgeAction: 'openSystemSetting', payload: { target: 'gps' } },
+  { id: 'gps', label: '7. Vị trí GPS thời gian thực', desc: 'Tự quét vị trí 1 lần, cảnh báo mưa & chỉ đường Google Map', bridgeAction: 'openSystemSetting', payload: { target: 'gps' } },
   { id: 'phone_sms', label: '8. Điện thoại, SMS & Danh bạ', desc: 'Hỗ trợ gọi điện và đọc tin nhắn đến rảnh tay', bridgeAction: 'openAppDetailsSettings' },
   { id: 'storage', label: '9. Bộ nhớ / Tệp offline', desc: 'Lưu gói giọng đọc và dữ liệu khi ngoại tuyến', bridgeAction: 'openAppDetailsSettings' },
 ];
@@ -103,6 +114,9 @@ export function Tab5Settings({
   onToggleQsTileVisible,
   onAddQsTileNow,
   onOpenQuickSettingsPreview,
+  onOpenWebLoginUrl,
+  bubbleEnabled,
+  onToggleBubble,
 }: {
   theme: GlassTheme;
   isAndroidApk?: boolean;
@@ -144,6 +158,9 @@ export function Tab5Settings({
   onToggleQsTileVisible: (visible: boolean) => void;
   onAddQsTileNow: () => void;
   onOpenQuickSettingsPreview: () => void;
+  onOpenWebLoginUrl?: (url: string) => void;
+  bubbleEnabled: boolean;
+  onToggleBubble: (val: boolean) => void;
 }) {
   const [draftVolume, setDraftVolume] = useState(appVolume);
   const [showQsGuide, setShowQsGuide] = useState(false);
@@ -176,6 +193,8 @@ export function Tab5Settings({
     }
   });
   const [permNote, setPermNote] = useState('');
+  const [micPermStatus, setMicPermStatus] = useState<MicPermissionState>('unknown');
+  const [bgStatus, setBgStatus] = useState<BackgroundProtectionStatus | null>(null);
 
   useEffect(() => {
     setDraftHotword(hotword);
@@ -190,28 +209,61 @@ export function Tab5Settings({
     });
   }, []);
 
-  // Probe real browser permissions (Microphone + Geolocation) on mount
+  // Probe real native + browser permissions (Microphone + Geolocation) on mount
   useEffect(() => {
-    const checkBrowserPerms = async () => {
-      if (!navigator.permissions) return;
+    const checkRealPerms = async () => {
       try {
-        const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-        if (mic.state === 'granted') {
-          setPermGranted((prev) => ({ ...prev, mic: true }));
+        const micRes = await checkNativeMicPermission();
+        setMicPermStatus(micRes.status);
+        setPermGranted((prev) => ({ ...prev, mic: micRes.granted }));
+      } catch {
+        // ignore
+      }
+      if (navigator.permissions) {
+        try {
+          const geo = await navigator.permissions.query({ name: 'geolocation' });
+          if (geo.state === 'granted') {
+            setPermGranted((prev) => ({ ...prev, gps: true }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        const bgRes = await getBackgroundProtectionStatusNative();
+        if (bgRes) {
+          setBgStatus(bgRes);
+          setPermGranted((prev) => ({
+            ...prev,
+            battery: bgRes.ignoringBatteryOptimizations,
+          }));
         }
       } catch {
         // ignore
       }
       try {
-        const geo = await navigator.permissions.query({ name: 'geolocation' });
-        if (geo.state === 'granted') {
-          setPermGranted((prev) => ({ ...prev, gps: true }));
+        const bridge = (await import('./nativeBridge')).getViLuongBridge();
+        if (bridge) {
+          const nativePerms = await bridge.checkNativePermissions();
+          setPermGranted((prev) => ({
+            ...prev,
+            overlay: Boolean(nativePerms?.overlay),
+            notif: Boolean(nativePerms?.notificationListener),
+            battery: Boolean(nativePerms?.batteryIgnored ?? prev.battery),
+          }));
         }
       } catch {
         // ignore
       }
     };
-    checkBrowserPerms();
+    checkRealPerms();
+    const onFocus = () => {
+      void checkRealPerms();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   const persistPerm = (id: string, granted: boolean) => {
@@ -269,7 +321,7 @@ export function Tab5Settings({
   };
 
   const handleOpenExternalLink = (e: React.MouseEvent<HTMLAnchorElement>, url: string) => {
-    if (typeof window !== 'undefined' && window.AndroidBridge) {
+    if (isCapacitorNative()) {
       e.preventDefault();
       sendNativeBridgeAction('openExternalUrl', { url });
     }
@@ -353,7 +405,7 @@ export function Tab5Settings({
     }
     setPushingGithub(true);
     setGithubResultUrl('');
-    setExportNotice('Đang đẩy toàn bộ 58 file nguồn & workflow lên GitHub...');
+    setExportNotice('Đang đẩy toàn bộ mã nguồn Capacitor + Android & workflow lên GitHub...');
     try {
       const resp = await fetch('/api/push-to-github', {
         method: 'POST',
@@ -458,11 +510,25 @@ export function Tab5Settings({
     }, 260);
   };
 
-  const handleGrantSinglePermission = (item: PermissionItem) => {
-    // Save full runtime snapshot (Tab 5, song, second, hotword) so returning from OS settings never loses state
+  const handleGrantSinglePermission = async (item: PermissionItem) => {
     onSaveRuntimeSnapshot();
 
-    const isApk = typeof window !== 'undefined' && Boolean(window.AndroidBridge);
+    if (item.id === 'mic') {
+      const micRes = await requestNativeMicPermission();
+      setMicPermStatus(micRes.status);
+      persistPerm('mic', micRes.granted);
+      if (micRes.granted) {
+        setPermNote('✅ Đã cấp quyền Micro thành công.');
+      } else if (micRes.status === 'permanently_denied') {
+        setPermNote('❌ Quyền Mic bị từ chối vĩnh viễn. Đang mở Cài đặt ứng dụng để anh bật tay.');
+        await openNativeAppSettings();
+      } else {
+        setPermNote('❌ Chưa được cấp quyền Micro. Hãy bấm Cấp quyền ngay và chọn Cho phép.');
+      }
+      return;
+    }
+
+    const isApk = isCapacitorNative();
     if (isApk) {
       sendNativeBridgeAction(item.bridgeAction || 'openAppDetailsSettings', item.payload || {});
       persistPerm(item.id, true);
@@ -470,7 +536,6 @@ export function Tab5Settings({
       return;
     }
 
-    // In Web Preview: never trigger tab switch, reload, mic test, or interrupt music!
     if (item.id === 'gps' && navigator.geolocation) {
       try {
         navigator.geolocation.getCurrentPosition(
@@ -484,12 +549,16 @@ export function Tab5Settings({
     }
 
     persistPerm(item.id, true);
-    setPermNote(`Đã mô phỏng cấp quyền: ${item.label}`);
+    setPermNote(`Đã yêu cầu cấp quyền: ${item.label}`);
   };
 
-  const handleGrantAllPermissions = () => {
+  const handleGrantAllPermissions = async () => {
     onSaveRuntimeSnapshot();
-    const isApk = typeof window !== 'undefined' && Boolean(window.AndroidBridge);
+    const isApk = isCapacitorNative();
+    const micRes = await requestNativeMicPermission();
+    setMicPermStatus(micRes.status);
+    persistPerm('mic', micRes.granted);
+
     if (isApk) {
       sendNativeBridgeAction('openOverlaySettings');
       sendNativeBridgeAction('openNotificationListener');
@@ -507,22 +576,26 @@ export function Tab5Settings({
       }
     }
 
-    const allTrue: Record<string, boolean> = {};
+    const updated: Record<string, boolean> = { ...permGranted, mic: micRes.granted };
     ALL_PERMISSIONS.forEach((p) => {
-      allTrue[p.id] = true;
+      if (p.id !== 'mic') {
+        updated[p.id] = true;
+      }
     });
-    setPermGranted(allTrue);
+    setPermGranted(updated);
     try {
-      localStorage.setItem('troly_permissions_status', JSON.stringify(allTrue));
+      localStorage.setItem('troly_permissions_status', JSON.stringify(updated));
     } catch {
       // ignore
     }
     setPermNote(
       isApk
-        ? 'Đã mở màn hình cấp quyền Android (giữ nguyên Tab 5, không tắt nhạc / mic)!'
-        : 'Đã mô phỏng cấp quyền: Toàn bộ 9 quyền hệ thống (giữ nguyên Tab 5)!',
+        ? 'Đã mở màn hình cấp quyền Android (giữ nguyên Tab 5, không tắt nhạc)!'
+        : micRes.granted
+          ? 'Đã cấp quyền Micro và các quyền trình duyệt.'
+          : 'Chưa có quyền Micro — hãy cho phép Micro trong hộp thoại trình duyệt.',
     );
-    showSaved('Đã cấp / mở hết 9 quyền!');
+    showSaved(micRes.granted ? 'Đã cấp quyền Micro & mở cài đặt!' : 'Vui lòng cấp quyền Micro để hoàn tất!');
   };
 
   const activeVoice = voices.find((v) => v.id === activeVoiceId) ?? voices[0];
@@ -564,7 +637,7 @@ export function Tab5Settings({
           <div>
             <h3 className="font-bold text-sm">Xuất File .ZIP &amp; Build APK GitHub Actions</h3>
             <p className="text-[11px]" style={{ color: theme.textSecondary }}>
-              Gói chuẩn 58 tệp (Flutter + Kotlin + Web + <span className="font-mono">build-apk.yml</span>)
+              Gói chuẩn Capacitor Android (Node 24 · Java 21 · Gradle 9.6.0 · <span className="font-mono">android.yml</span>)
             </p>
           </div>
 
@@ -830,6 +903,27 @@ export function Tab5Settings({
           <Toggle3D checked={lockscreenMode} onChange={onToggleLockscreen} accentGradient="linear-gradient(135deg, #34d399, #059669)" />
         </div>
 
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/20">
+          <div>
+            <h4 className="font-bold text-xs">Bật bong bóng trợ lý: {bubbleEnabled ? 'Bật' : 'Tắt'}</h4>
+            <p className="text-[10px]" style={{ color: theme.textSecondary }}>
+              Mặc định luôn ẩn hoàn toàn; chỉ hiện khi gọi đúng &ldquo;{hotword}&rdquo; và tự ẩn sau 5–6 giây im lặng
+            </p>
+          </div>
+          <Toggle3D
+            checked={bubbleEnabled}
+            onChange={(val) => {
+              onToggleBubble(val);
+              showSaved(
+                val
+                  ? 'Đã bật bong bóng trợ lý (mặc định ẩn, chỉ hiện khi gọi OK trợ lý)'
+                  : 'Đã ẩn bong bóng và tắt gọi bong bóng nổi',
+              );
+            }}
+            accentGradient={theme.accentGradient}
+          />
+        </div>
+
         <div className="space-y-2 pt-2 border-t border-white/20">
           <label className="text-xs font-bold block">Chỉnh sửa lệnh gọi trợ lý (Hotword):</label>
           <div className="flex gap-2">
@@ -944,19 +1038,85 @@ export function Tab5Settings({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            onSaveRuntimeSnapshot();
-            sendNativeBridgeAction('openBatteryWhitelist');
-            showSaved('Đã mở cài đặt Bỏ tối ưu pin cho Xiaomi / Oppo / Vivo');
-          }}
-          className="lg-btn-3d rounded-xl px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-br from-amber-500 to-orange-600 inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <BatteryCharging className="w-4 h-4" />
-          Bỏ tối ưu pin ROM Xiaomi / Oppo / Vivo
-        </button>
+        <div className="space-y-2 pt-2 border-t border-white/20">
+          <div className="rounded-xl px-3 py-2 text-[11px] bg-black/25 border border-white/15 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+              <span>
+                {bgStatus?.serviceRunning
+                  ? '🟢 Foreground Service: Đang trực nền 24/7'
+                  : isAndroidApk
+                    ? '🟡 Foreground Service: Chờ kích hoạt'
+                    : '🟢 Chế độ nền 24/7 (Android Foreground Service)'}
+              </span>
+              <span className={bgStatus?.ignoringBatteryOptimizations ? 'text-emerald-300' : 'text-amber-300'}>
+                {bgStatus?.ignoringBatteryOptimizations ? '✅ Đã bỏ tối ưu pin' : '⚡ Cần tắt tối ưu pin'}
+              </span>
+            </div>
+            {bgStatus?.recommendedSteps && (
+              <p className="text-[10px] leading-relaxed" style={{ color: theme.textSecondary }}>
+                {bgStatus.recommendedSteps}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onSaveRuntimeSnapshot();
+                sendNativeBridgeAction('requestIgnoreBattery');
+                showSaved('Đã mở yêu cầu Tắt tối ưu hóa pin Android');
+              }}
+              className="lg-btn-3d rounded-xl px-3 py-2 text-xs font-bold text-white bg-gradient-to-br from-emerald-500 to-teal-700 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <BatteryCharging className="w-4 h-4" />
+              Bỏ tối ưu pin Android
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSaveRuntimeSnapshot();
+                sendNativeBridgeAction('openOemBatteryOptimizationSettings');
+                showSaved('Đã mở cài đặt Pin nền Xiaomi / Oppo / Vivo');
+              }}
+              className="lg-btn-3d rounded-xl px-3 py-2 text-xs font-bold text-white bg-gradient-to-br from-amber-500 to-orange-600 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <BatteryCharging className="w-4 h-4" />
+              Pin Xiaomi / Oppo / Vivo
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSaveRuntimeSnapshot();
+                sendNativeBridgeAction('openOemAutoStartSettings');
+                showSaved('Đã mở Tự khởi chạy (Autostart) Xiaomi / Oppo / Vivo');
+              }}
+              className="lg-btn-3d rounded-xl px-3 py-2 text-xs font-bold text-white bg-gradient-to-br from-sky-500 to-indigo-600 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              Tự khởi chạy (Autostart)
+            </button>
+          </div>
+        </div>
       </GlassCard>
+
+      {/* 3a. Default Digital Assistant (Android & HONOR MagicOS) */}
+      <DefaultAssistantCard
+        theme={theme}
+        isAndroidApk={isAndroidApk}
+        hotword={hotword}
+        lockscreenMode={lockscreenMode}
+        onToggleLockscreen={onToggleLockscreen}
+      />
+
+      {/* 3a-2. Saved Web Accounts ("Tài khoản đã lưu" + "Đăng xuất tất cả") */}
+      <SavedAccountsCard
+        theme={theme}
+        isAndroidApk={isAndroidApk}
+        onOpenWebUrl={onOpenWebLoginUrl}
+      />
 
       {/* 3b. Quick Settings Tile Card ("Nút Trợ lý ở Quick Settings") */}
       <GlassCard theme={theme} className="space-y-3">
@@ -1157,6 +1317,21 @@ export function Tab5Settings({
           Mở hết tất cả quyền 1 lần
         </button>
 
+        {isAndroidApk && (
+          <div className="rounded-xl p-2.5 text-[11px] bg-black/25 border border-white/15 space-y-1.5">
+            <div className="text-sky-100">
+              Android 13–15 (Honor / Xiaomi): Nếu mục <strong>Đọc Thông Báo</strong> bị khóa xám do cài từ file APK, bấm nút dưới -&gt; chọn dấu <strong>⋮</strong> (góc trên phải) -&gt; <strong>Cho phép cài đặt bị hạn chế</strong>.
+            </div>
+            <button
+              type="button"
+              onClick={() => sendNativeBridgeAction('openAppDetailsSettings')}
+              className="lg-btn-3d rounded-xl px-3 py-1.5 text-[11px] font-bold text-white bg-gradient-to-br from-indigo-500 to-blue-700 cursor-pointer"
+            >
+              Mở Thông tin App (Mở cài đặt bị hạn chế)
+            </button>
+          </div>
+        )}
+
         {permNote && (
           <div className="rounded-xl p-2.5 text-[11px] font-semibold bg-black/30 text-amber-200 border border-white/20">
             {permNote}
@@ -1189,13 +1364,13 @@ export function Tab5Settings({
                     }}
                     accentGradient="linear-gradient(135deg, #10b981, #059669)"
                   />
-                  <button
+                    <button
                     type="button"
                     onClick={() => handleGrantSinglePermission(perm)}
                     style={{ background: theme.accentGradient }}
                     className="lg-btn-3d rounded-xl px-2.5 py-1.5 text-[10px] font-bold text-white cursor-pointer"
                   >
-                    Cấp quyền ngay
+                    {perm.id === 'mic' && micPermStatus === 'permanently_denied' ? 'Mở Cài đặt' : 'Cấp quyền ngay'}
                   </button>
                 </div>
               </div>

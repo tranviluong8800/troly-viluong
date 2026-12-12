@@ -14,12 +14,10 @@ object VietnameseSpeechNormalizer {
             .replace("+", " cộng ")
             .replace("-", " ")
 
-        // Format Vietnamese phone numbers: 0xxxxxxxxx or +84xxxxxxxxx -> grouped with pauses
         text = Regex("""(?<!\d)(0\d{9,10})(?!\d)""").replace(text) { match ->
             formatPhoneRhythmic(match.value)
         }
 
-        // Format large currency numbers like 5.000.000 or 5,000,000 or 1250000
         text = Regex("""\b\d{1,3}(?:[.,]\d{3})+\b|\b\d{4,12}\b""").replace(text) { match ->
             val cleaned = match.value.replace(".", "").replace(",", "")
             val number = cleaned.toLongOrNull()

@@ -1,6 +1,6 @@
 {
   "name": "Trợ Lý Liquid 3D APK",
-  "description": "Real Flutter and Kotlin Android APK project with Liquid Glass 3D UI, 24/7 background hotword assistant, smart notification reader, offline SQLite/OSM/Vosk/Piper support, and GitHub Actions APK build.",
+  "description": "Capacitor & Kotlin/Java Android APK source code with Liquid Glass 3D UI, native speech recognition, continuous 24/7 OK trợ lý hotword foreground service, TTS control, offline order & map commands, and GitHub Actions APK packaging.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

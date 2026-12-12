@@ -7,6 +7,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -167,7 +168,6 @@ object ApiKeyManager {
             }
         }
 
-        // Sort candidates by priority (1..7)
         activeIndices.sortWith(compareBy(
             { workingArr.optJSONObject(it)?.optInt("priority", 99) ?: 99 },
             { workingArr.optJSONObject(it)?.optInt("slot", 99) ?: 99 }
@@ -183,8 +183,10 @@ object ApiKeyManager {
         }
 
         val failoverLogs = mutableListOf<String>()
+        var lastHttpCode = 0
+        var hasAuthError = false
+        var hasNetworkError = false
 
-        // Sequential failover with zero wait between slots (<1s transition)
         for (idx in orderedIndices) {
             val obj = workingArr.getJSONObject(idx)
             val slotNum = obj.optInt("slot", idx + 1)
@@ -207,18 +209,25 @@ object ApiKeyManager {
                     "usedProviderName" to name,
                     "failoverLog" to failoverLogs.joinToString(" "),
                     "allExhausted" to false,
+                    "lastHttpCode" to callRes.httpCode,
+                    "isAuthError" to false,
+                    "isNetworkError" to false,
                     "slots" to jsonArrayToList(workingArr)
                 )
             }
 
-            // Classify failure and jump immediately to next key
-            if (callRes.httpCode == 429 || callRes.httpCode == 402) {
+            lastHttpCode = callRes.httpCode
+            if (callRes.httpCode == 0) {
+                hasNetworkError = true
+                failoverLogs.add("#$slotNum ($name) mất kết nối mạng.")
+            } else if (callRes.httpCode == 429 || callRes.httpCode == 402) {
                 obj.put("status", "cooldown")
                 obj.put("cooldownUntil", System.currentTimeMillis() + COOLDOWN_MS)
-                failoverLogs.add("#$slotNum ($name) lỗi ${callRes.httpCode} -> Cooldown 30p.")
-            } else if (callRes.httpCode == 401 || callRes.httpCode == 403) {
+                failoverLogs.add("#$slotNum ($name) hết lượt (${callRes.httpCode}) -> Cooldown 30p.")
+            } else if (callRes.httpCode == 401 || callRes.httpCode == 403 || callRes.httpCode == 400) {
+                hasAuthError = true
                 obj.put("status", "error")
-                failoverLogs.add("#$slotNum ($name) sai/hết hạn Key (${callRes.httpCode}).")
+                failoverLogs.add("#$slotNum ($name) API Key sai/hết hạn (${callRes.httpCode}).")
             } else {
                 failoverLogs.add("#$slotNum ($name) lỗi HTTP ${callRes.httpCode}.")
             }
@@ -229,10 +238,11 @@ object ApiKeyManager {
             val o = workingArr.optJSONObject(it)
             o != null && o.optBoolean("enabled", true) && o.optString("key", "").trim().isNotEmpty()
         }
-        val notice = if (hasAnyKey) {
-            "Tất cả 7 nguồn API Key miễn phí hiện đã hết lượt (Cooldown) hoặc đang lỗi. Anh kiểm tra lại kho Key trong Cài đặt nhé!"
-        } else {
-            "Chưa có API Key hoạt động. Anh hãy vào Tab Cài đặt > Kho Key Miễn Phí để thêm ít nhất 1 Key!"
+        val notice = when {
+            hasAuthError -> "API Key sai, bấm để đổi Key"
+            hasNetworkError && !hasAuthError -> "Không kết nối được tới máy chủ AI. Kiểm tra mạng rồi thử lại nhé."
+            hasAnyKey -> "Các nguồn API Key hiện đang bận hoặc hết hạn mức. Kiểm tra kho Key trong Cài đặt nhé!"
+            else -> "Chưa có API Key hoạt động. Anh hãy vào Tab Cài đặt > Kho Key Miễn Phí để thêm ít nhất 1 Key!"
         }
 
         return mapOf(
@@ -240,6 +250,9 @@ object ApiKeyManager {
             "reply" to notice,
             "failoverLog" to failoverLogs.joinToString(" "),
             "allExhausted" to hasAnyKey,
+            "lastHttpCode" to lastHttpCode,
+            "isAuthError" to hasAuthError,
+            "isNetworkError" to (hasNetworkError && !hasAuthError),
             "slots" to jsonArrayToList(workingArr)
         )
     }
@@ -249,7 +262,7 @@ object ApiKeyManager {
         val apiKey = ((slotMap["key"] as? String) ?: "").trim()
         val customUrl = ((slotMap["customUrl"] as? String) ?: "").trim()
         if (apiKey.isEmpty()) {
-            return mapOf("ok" to false, "status" to "empty", "message" to "❌ Chưa nhập Key")
+            return mapOf("ok" to false, "status" to "empty", "message" to "Chưa nhập Key")
         }
 
         return try {
@@ -298,13 +311,13 @@ object ApiKeyManager {
                 }
                 "custom" -> {
                     if (!customUrl.startsWith("http")) {
-                        return mapOf("ok" to false, "status" to "error", "message" to "❌ Custom URL không hợp lệ")
+                        return mapOf("ok" to false, "status" to "error", "message" to "Custom URL không hợp lệ")
                     }
                     urlStr = customUrl.replace(Regex("/chat/completions/?$"), "/models")
                     headers["Authorization"] = "Bearer $apiKey"
                 }
                 else -> {
-                    return mapOf("ok" to false, "status" to "error", "message" to "❌ Provider không hợp lệ")
+                    return mapOf("ok" to false, "status" to "error", "message" to "Provider không hợp lệ")
                 }
             }
 
@@ -317,12 +330,12 @@ object ApiKeyManager {
             val code = conn.responseCode
             conn.disconnect()
             when {
-                code in 200..299 -> mapOf("ok" to true, "status" to "active", "message" to "✅ Key dùng được")
-                code == 429 || code == 402 -> mapOf("ok" to false, "status" to "cooldown", "message" to "🟡 Key đang hết hạn mức ($code)")
-                else -> mapOf("ok" to false, "status" to "error", "message" to "❌ Key sai / hết hạn ($code)")
+                code in 200..299 -> mapOf("ok" to true, "status" to "active", "message" to "Key dùng được")
+                code == 429 || code == 402 -> mapOf("ok" to false, "status" to "cooldown", "message" to "Key đang hết hạn mức ($code)")
+                else -> mapOf("ok" to false, "status" to "error", "message" to "Key sai / hết hạn ($code)")
             }
         } catch (_: Exception) {
-            mapOf("ok" to false, "status" to "error", "message" to "❌ Lỗi kết nối khi kiểm tra Key")
+            mapOf("ok" to false, "status" to "error", "message" to "Lỗi kết nối khi kiểm tra Key")
         }
     }
 
@@ -335,7 +348,7 @@ object ApiKeyManager {
         customUrl: String,
         model: String
     ): ProviderCallResult {
-        val systemPrompt = "Bạn là trợ lý giọng nói tiếng Việt thân thiện cho anh Lương. Trả lời ngắn gọn, tự nhiên để đọc thành tiếng."
+        val systemPrompt = "Bạn là trợ lý giọng nói tiếng Việt thân thiện cho anh Lương. Trả lời ngắn gọn, tự nhiên để đọc thành tiếng. Chỉ là trợ lý cá nhân (không nhắc tới tạo đơn/chốt đơn bán hàng, không xuất chữ giữ chỗ như \"[số phút]\")."
         return try {
             when (provider) {
                 "gemini" -> {
@@ -439,6 +452,8 @@ object ApiKeyManager {
                     }
                 }
             }
+        } catch (_: IOException) {
+            ProviderCallResult(false, 0, "")
         } catch (_: Exception) {
             ProviderCallResult(false, 500, "")
         }

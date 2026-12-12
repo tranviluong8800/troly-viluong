@@ -6,6 +6,7 @@ import {
   KeyStatus,
   RoutingMode,
 } from './types';
+import { getViLuongBridge, isRealCapacitorPluginAvailable } from './nativeBridge';
 import { sendNativeBridgeAction } from './speechNormalizer';
 
 export const API_KEYS_STORAGE_KEY = 'troly_api_keys_v2';
@@ -157,7 +158,7 @@ export function orderUsableSlots(
   return { usable: rotated, normalizedAll };
 }
 
-function callNativeBridgeAiFailover(
+async function callNativeBridgeAiFailover(
   prompt: string,
   slots: ApiKeySlot[],
   routingMode: RoutingMode,
@@ -170,7 +171,36 @@ function callNativeBridgeAiFailover(
   slots?: ApiKeySlot[];
   failoverLog?: string;
   allExhausted?: boolean;
+  isAuthError?: boolean;
+  isNetworkError?: boolean;
+  lastHttpCode?: number;
 }> {
+  const bridge = getViLuongBridge();
+  if (bridge) {
+    try {
+      const p = await bridge.callAiWithFailover({
+        prompt,
+        routingMode,
+        slots,
+      });
+      return {
+        handled: true,
+        ok: Boolean(p?.ok),
+        reply: String(p?.reply || ''),
+        usedSlotNumber: typeof p?.usedSlotNumber === 'number' ? p.usedSlotNumber : undefined,
+        usedProviderName: typeof p?.usedProviderName === 'string' ? p.usedProviderName : undefined,
+        slots: Array.isArray(p?.slots) ? (p.slots as ApiKeySlot[]) : undefined,
+        failoverLog: typeof p?.failoverLog === 'string' ? p.failoverLog : undefined,
+        allExhausted: Boolean(p?.allExhausted),
+        isAuthError: Boolean(p?.isAuthError),
+        isNetworkError: Boolean(p?.isNetworkError),
+        lastHttpCode: typeof p?.lastHttpCode === 'number' ? p.lastHttpCode : undefined,
+      };
+    } catch {
+      return { handled: false, ok: false, reply: '', isNetworkError: true };
+    }
+  }
+
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !window.AndroidBridge) {
       resolve({ handled: false, ok: false, reply: '' });
@@ -189,6 +219,9 @@ function callNativeBridgeAiFailover(
       slots?: ApiKeySlot[];
       failoverLog?: string;
       allExhausted?: boolean;
+      isAuthError?: boolean;
+      isNetworkError?: boolean;
+      lastHttpCode?: number;
     }) => {
       if (done) return;
       done = true;
@@ -211,6 +244,9 @@ function callNativeBridgeAiFailover(
         slots: Array.isArray(p.slots) ? (p.slots as ApiKeySlot[]) : undefined,
         failoverLog: typeof p.failoverLog === 'string' ? p.failoverLog : undefined,
         allExhausted: Boolean(p.allExhausted),
+        isAuthError: Boolean(p.isAuthError),
+        isNetworkError: Boolean(p.isNetworkError),
+        lastHttpCode: typeof p.lastHttpCode === 'number' ? p.lastHttpCode : undefined,
       });
     };
 
@@ -235,6 +271,20 @@ export async function checkSingleApiKey(
   const cleanKey = slot.key.trim();
   if (!cleanKey) {
     return { ok: false, status: 'empty', message: '❌ Chưa nhập Key, vui lòng dán Key rồi kiểm tra' };
+  }
+
+  const bridge = getViLuongBridge();
+  if (isAndroidApk && bridge) {
+    try {
+      const res = await bridge.checkApiKeyStatus({ slot });
+      return {
+        ok: Boolean(res?.ok),
+        status: (res?.status as KeyStatus) || (res?.ok ? 'active' : 'error'),
+        message: res?.message || (res?.ok ? '✅ Key dùng được' : '❌ API Key sai / hết hạn'),
+      };
+    } catch {
+      // fall through
+    }
   }
 
   if (isAndroidApk && typeof window !== 'undefined' && window.AndroidBridge) {
@@ -306,6 +356,9 @@ export interface AiFailoverResult {
   updatedSlots: ApiKeySlot[];
   failoverLog: string;
   allExhausted: boolean;
+  isAuthError?: boolean;
+  isNetworkError?: boolean;
+  lastHttpCode?: number;
 }
 
 export async function executeAiWithFailover(params: {
@@ -317,8 +370,11 @@ export async function executeAiWithFailover(params: {
   const { prompt, slots, routingMode, isAndroidApk } = params;
   const { usable, normalizedAll } = orderUsableSlots(slots, routingMode);
 
-  // If inside native Android APK, prefer Kotlin native OkHttp/HttpURLConnection engine (zero CORS, Keystore encrypted)
-  if (isAndroidApk && usable.length > 0 && typeof window !== 'undefined' && window.AndroidBridge) {
+  // If inside native Android APK, prefer Kotlin native HttpURLConnection engine (zero CORS, Keystore encrypted)
+  if (
+    usable.length > 0 &&
+    (isRealCapacitorPluginAvailable() || (isAndroidApk && typeof window !== 'undefined' && Boolean(window.AndroidBridge)))
+  ) {
     const nativeRes = await callNativeBridgeAiFailover(prompt, normalizedAll, routingMode);
     if (nativeRes.handled) {
       const mergedSlots = nativeRes.slots || normalizedAll;
@@ -331,12 +387,18 @@ export async function executeAiWithFailover(params: {
         updatedSlots: mergedSlots,
         failoverLog: nativeRes.failoverLog || '',
         allExhausted: Boolean(nativeRes.allExhausted),
+        isAuthError: Boolean(nativeRes.isAuthError),
+        isNetworkError: Boolean(nativeRes.isNetworkError),
+        lastHttpCode: nativeRes.lastHttpCode,
       };
     }
   }
 
   let working = [...normalizedAll];
   const logs: string[] = [];
+  let hasAuthError = false;
+  let hasNetworkError = false;
+  let lastHttpCode = 0;
 
   // If user configured keys, try them in order (<1s immediate switch on any failure!)
   for (const candidate of usable) {
@@ -371,19 +433,23 @@ export async function executeAiWithFailover(params: {
             updatedSlots: working,
             failoverLog: logs.join(' '),
             allExhausted: false,
+            isAuthError: false,
+            isNetworkError: false,
+            lastHttpCode: resp.status,
           };
         }
       }
 
-      // Classify error and switch to next key immediately (<1s)
       const st = resp.status;
+      lastHttpCode = st;
       if (st === 429 || st === 402) {
         const cooldownUntil = Date.now() + COOLDOWN_DURATION_MS;
         working = working.map((s) =>
           s.slot === candidate.slot ? { ...s, status: 'cooldown', cooldownUntil } : s,
         );
         logs.push(`#${candidate.slot} (${candidate.name}) báo ${st} -> Cooldown.`);
-      } else if (st === 401 || st === 403) {
+      } else if (st === 401 || st === 403 || st === 400) {
+        hasAuthError = true;
         working = working.map((s) =>
           s.slot === candidate.slot ? { ...s, status: 'error' } : s,
         );
@@ -393,6 +459,7 @@ export async function executeAiWithFailover(params: {
       }
     } catch {
       clearTimeout(timer);
+      hasNetworkError = true;
       logs.push(`#${candidate.slot} (${candidate.name}) quá thời gian.`);
     }
   }
@@ -405,6 +472,7 @@ export async function executeAiWithFailover(params: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider: 'gemini', apiKey: '', prompt }),
       });
+      lastHttpCode = resp.status;
       if (resp.ok) {
         const data = (await resp.json()) as { reply?: string };
         if (data.reply?.trim()) {
@@ -415,25 +483,37 @@ export async function executeAiWithFailover(params: {
             updatedSlots: working,
             failoverLog: '',
             allExhausted: false,
+            isAuthError: false,
+            isNetworkError: false,
+            lastHttpCode: resp.status,
           };
         }
+      } else if (resp.status === 401 || resp.status === 403) {
+        hasAuthError = true;
       }
     } catch {
-      // ignore
+      hasNetworkError = true;
     }
   }
 
   const anyConfigured = working.some((s) => s.key.trim().length > 0 && s.enabled);
-  const exhaustedReply = anyConfigured
-    ? 'Tất cả 7 nguồn API Key hiện đang hết lượt (Cooldown) hoặc bị lỗi. Anh kiểm tra lại kho Key trong Cài đặt hoặc bấm "Đặt lại trạng thái" nhé!'
-    : 'Chưa có API Key hoạt động. Anh hãy vào Tab Cài đặt > Kho Key Miễn Phí để dán ít nhất 1 Key (Gemini, Groq, OpenAI, OpenRouter...) nhé!';
+  const exhaustedReply = hasAuthError
+    ? 'API Key sai, bấm để đổi Key'
+    : hasNetworkError && !anyConfigured
+      ? 'Không kết nối được tới máy chủ AI. Kiểm tra mạng rồi thử lại nhé.'
+      : anyConfigured
+        ? 'Tất cả nguồn API Key hiện đang hết lượt (Cooldown) hoặc bị lỗi. Anh kiểm tra lại kho Key trong Cài đặt hoặc bấm "Đặt lại" nhé!'
+        : 'Chưa có API Key hoạt động. Anh hãy vào Tab Cài đặt > Kho Key Miễn Phí để dán ít nhất 1 Key (Gemini, Groq, OpenAI, OpenRouter...) nhé!';
 
   return {
     ok: false,
     reply: exhaustedReply,
-    usedSourceLabel: 'Hết nguồn AI',
+    usedSourceLabel: hasAuthError ? 'Lỗi API Key' : 'Hết nguồn AI',
     updatedSlots: working,
     failoverLog: logs.join(' '),
     allExhausted: anyConfigured,
+    isAuthError: hasAuthError,
+    isNetworkError: hasNetworkError && !hasAuthError,
+    lastHttpCode,
   };
 }
