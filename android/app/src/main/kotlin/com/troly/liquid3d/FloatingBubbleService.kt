@@ -262,12 +262,12 @@ class FloatingBubbleService : Service() {
         return rawX.coerceIn(0, maxX) to rawY.coerceIn(0, maxY)
     }
 
-    private fun saveBubblePosition(x: Int, y: Int) {
+    private fun saveBubblePosition(posX: Int, posY: Int) {
         try {
             getSharedPreferences(PREFS_BUBBLE, Context.MODE_PRIVATE)
                 .edit()
-                .putInt(KEY_BUBBLE_X, x)
-                .putInt(KEY_BUBBLE_Y, y)
+                .putInt(KEY_BUBBLE_X, posX)
+                .putInt(KEY_BUBBLE_Y, posY)
                 .apply()
         } catch (_: Exception) {
         }
