@@ -32,9 +32,6 @@ class MainActivity : BridgeActivity() {
         var isForegroundVisible: Boolean = false
     }
 
-    private val METHOD_CHANNEL = "com.troly.liquid3d/native"
-    private val EVENT_CHANNEL = "com.troly.liquid3d/events"
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isForegroundVisible = true
