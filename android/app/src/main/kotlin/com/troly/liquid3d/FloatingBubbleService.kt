@@ -26,7 +26,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -81,7 +80,6 @@ class FloatingBubbleService : Service() {
         super.onCreate()
         createOverlayChannel()
         startForegroundOverlaySafely()
-        // CRITICAL: Never add any bubble view in onCreate() — bubble stays strictly hidden until explicitly triggered
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -156,7 +154,6 @@ class FloatingBubbleService : Service() {
                 stopIfNothingVisible()
             }
             else -> {
-                // System restarted service after process kill with null intent: remain strictly hidden!
                 stopIfNothingVisible()
             }
         }
@@ -775,7 +772,6 @@ private class LiquidGlassBubbleView(context: Context) : View(context) {
         }
         val coreRadius = baseRadius * pulse
 
-        // Outer glass halo rings
         when (visualState) {
             FloatingBubbleService.BubbleVisualState.LISTENING -> {
                 val haloColors = intArrayOf(
@@ -843,7 +839,6 @@ private class LiquidGlassBubbleView(context: Context) : View(context) {
             }
         }
 
-        // Core 3D Liquid Glass sphere
         val gradientColors = when (visualState) {
             FloatingBubbleService.BubbleVisualState.LISTENING -> intArrayOf(
                 Color.argb(242, 224, 247, 255),
@@ -880,7 +875,6 @@ private class LiquidGlassBubbleView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, coreRadius, paint)
         paint.shader = null
 
-        // Top specular glass highlight
         paint.color = Color.argb(145, 255, 255, 255)
         canvas.drawOval(
             cx - coreRadius * 0.56f,
@@ -890,13 +884,11 @@ private class LiquidGlassBubbleView(context: Context) : View(context) {
             paint
         )
 
-        // Inner glass rim
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f * density
         paint.color = Color.argb(215, 255, 255, 255)
         canvas.drawCircle(cx, cy, coreRadius, paint)
 
-        // Center vector indicator
         when (visualState) {
             FloatingBubbleService.BubbleVisualState.LISTENING -> drawMicIcon(canvas, cx, cy, coreRadius, density)
             FloatingBubbleService.BubbleVisualState.SPEAKING -> drawEqualizerBars(canvas, cx, cy, coreRadius, density)
@@ -904,7 +896,6 @@ private class LiquidGlassBubbleView(context: Context) : View(context) {
             FloatingBubbleService.BubbleVisualState.ERROR -> drawMicIcon(canvas, cx, cy, coreRadius, density)
         }
 
-        // Compact bottom glass status badge
         if (statusLabel.isNotBlank()) {
             val pillTop = cy + coreRadius + 6f * density
             val pillHeight = 20f * density
